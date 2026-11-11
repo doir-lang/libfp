@@ -14,6 +14,7 @@ private alias modules = imported!"std.meta".AliasSeq!(
 	"fp.string.utf",
 	"fp.io",
 	"fp.rope",
+	"fp.tree",
 	"fp.testing",
 );
 
