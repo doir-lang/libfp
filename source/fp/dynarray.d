@@ -592,6 +592,36 @@ T* removeAt(T)(ref T* array, size_t position) {
 	return removeRange(array, position, 1);
 }
 
+/// Moves element `head` out, leaving its slot empty, and advances `head`, for a dynarray used as a queue whose elements start at `head`, which must be below the length.
+/// Once at least half the array has been taken, the taken slots are removed and `head` goes back to 0, so each take costs amortized O(1).
+/// It cannot fail.
+///
+/// Examples:
+/// ---
+/// int* queue = null;
+/// scope(exit) free(queue);
+/// int[3] values = [1, 2, 3];
+/// assert(concatenate(queue, values[]));
+/// size_t head = 0;
+/// assert(takeFrontAmortized(queue, head) == 1 && head == 1 && queue[0] == 0);
+/// assert(takeFrontAmortized(queue, head) == 2 && head == 0 && slice(queue) == [3]);
+/// ---
+T takeFrontAmortized(T)(ref T* array, ref size_t head) @trusted {
+	assert(head < length(array), "fp.dynarray.takeFrontAmortized: taking from an empty queue");
+	immutable remaining = length(array) - head - 1;
+	T value;
+	fp.lifecycle.moveInto(value, array[head]);
+	// A taken slot is empty, as fp.lifecycle defines it, even for a type whose move leaves the source alone.
+	static if (fp.lifecycle.isBitMoveable!T) core.stdc.string.memset(&array[head], 0, T.sizeof);
+	++head;
+	if (head * 2 >= length(array)) {
+		cast(void) removeRange(array, 0, head);
+		head = 0;
+	}
+	assert(length(array) - head == remaining, "fp.dynarray.takeFrontAmortized: taking one element lost others");
+	return value;
+}
+
 /// Removes element `position` by moving the last element into its place, which is O(1) but does not keep the order.
 /// Ends the removed element's lifetime.
 /// It cannot fail.
@@ -1157,6 +1187,14 @@ unittest { // swapRemove, retain and unique end exactly the removed elements' li
 	swapRemove(array, 1);
 	assert(ended == 6 && length(array) == 1 && array[0].id == 41);
 
+	// takeFrontAmortized moves each element out without ending it, and compacting ends none of the taken slots again.
+	Handle* queue = null;
+	scope(exit) free(queue);
+	foreach (id; [1, 2, 3]) assert(pushBack(queue, Handle(id)));
+	size_t head = 0;
+	assert(takeFrontAmortized(queue, head).id == 1 && head == 1 && ended == 6);
+	assert(takeFrontAmortized(queue, head).id == 2 && head == 0 && length(queue) == 1 && queue[0].id == 3 && ended == 6);
+
 	int* none = null;
 	auto rationed = fp.testing.limitAllocations(0);
 	assert(concatenate(none, (int[]).init) && none is null);
@@ -1172,4 +1210,20 @@ unittest { // resize shrinks as well as grows, ending exactly the dropped elemen
 	assert(growToSize(array, 2) !is null && length(array) == 4 && ended == 0);
 	assert(resize(array, 2) is array + 1 && length(array) == 2 && ended == 2 && array[1].id == 2);
 	assert(resize(array, 3) is array + 2 && length(array) == 3 && array[2].id == 0);
+}
+
+unittest { // takeFrontAmortized, with pushes between takes, gives the values in the order a model queue does
+	static import fp.algorithms;
+	foreach (seed; 0 .. 16) {
+		auto random = fp.algorithms.createRandom(seed);
+		int* queue = null;
+		scope(exit) free(queue);
+		size_t head = 0;
+		int pushed = 0, taken = 0;
+		foreach (step; 0 .. 500) {
+			if (head == length(queue) || fp.algorithms.randomChance(random, 1, 2)) assert(pushBack(queue, pushed++));
+			else assert(takeFrontAmortized(queue, head) == taken++);
+			assert(head <= length(queue) && length(queue) - head == pushed - taken && (head == 0 || head * 2 < length(queue)));
+		}
+	}
 }

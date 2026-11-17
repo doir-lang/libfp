@@ -1,4 +1,4 @@
-/// Algorithms over plain data: hashing bytes (`hashBytes`, MurmurHash3 and the default for `fp.hashtable`; `hashShortBytes`, FNV-1a; `combine`, for chaining a hash over several values), searching (`find`, `findIf`, `lowerBound`, `upperBound`, `findSorted`), sorting (`sortUnique`, `radixSort`, `applyPermutation`), and differences (`commonSubsequence`, Myers' O(ND) diff in linear space).
+/// Algorithms over plain data: hashing bytes (`hashBytes`, MurmurHash3; `hashShortBytes`, FNV-1a; `combine`, for chaining a hash over several values), searching (`find`, `findIf`, `lowerBound`, `upperBound`, `findSorted`), sorting (`sortUnique`, `radixSort`, `applyPermutation`), and differences (`commonSubsequence`, Myers' O(ND) diff in linear space).
 ///
 /// They share conventions.
 /// Inputs are slices; pass a dynarray as `fp.dynarray.slice(array)`, except to a function that changes its length, which takes the dynarray first.

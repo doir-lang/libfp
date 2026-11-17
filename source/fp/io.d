@@ -514,6 +514,23 @@ bool writeAll(int descriptor, const(char)[] bytes) {
 	return true;
 }
 
+version(Windows) private extern(C) int _lseek(int descriptor, int offset, int origin);
+else version(WASI) private extern(C) long lseek(int descriptor, long offset, int origin); // druntime declares none for WASI
+
+/// Moves the open descriptor `descriptor` back to the start of its file, so what was written through it can be read back.
+///
+/// Returns false if `descriptor` is not open or cannot move, as a pipe or terminal cannot, leaving where it reads as it was.
+///
+/// Examples:
+/// ---
+/// assert(!rewind(-1));
+/// ---
+bool rewind(int descriptor) @trusted {
+	version(Windows) return guarded(descriptor, () => _lseek(descriptor, 0, core.stdc.stdio.SEEK_SET)) == 0;
+	else version(WASI) return lseek(descriptor, 0, core.stdc.stdio.SEEK_SET) == 0;
+	else return core.sys.posix.unistd.lseek(descriptor, 0, core.stdc.stdio.SEEK_SET) == 0;
+}
+
 version(Windows) private extern(C) {
 	int _pipe(int* descriptors, uint size, int mode);
 	int _close(int descriptor);
@@ -1247,7 +1264,7 @@ unittest { // descriptors: bytes written read back in pieces and whole, line end
 	static char[100_000] content;
 	foreach (i, ref c; content) c = cast(char) (i % 7 == 0 ? '\n' : 'a' + i % 26);
 	assert(writeAll(descriptor, content[]) && writeAll(descriptor, ""));
-	core.stdc.stdio.rewind(file);
+	assert(rewind(descriptor) && !rewind(-1));
 	static char[content.length] back;
 	size_t n = 0;
 	char[4096] piece;
@@ -1282,7 +1299,7 @@ unittest { // descriptors: bytes written read back in pieces and whole, line end
 	version(WASI) assert(createPipe().isNull);
 	else {
 		auto pipe = createPipe().get;
-		assert(writeAll(pipe.writing, "piped\n"));
+		assert(writeAll(pipe.writing, "piped\n") && !rewind(pipe.reading));
 		assert(readSome(pipe.reading, piece[]) == 6 && piece[0 .. 6] == "piped\n");
 		assert(close(pipe.writing) && !close(pipe.writing) && !writeAll(pipe.writing, "x"));
 		assert(readSome(pipe.reading, piece[]) == 0 && close(pipe.reading));

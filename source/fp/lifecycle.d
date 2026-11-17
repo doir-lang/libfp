@@ -898,21 +898,21 @@ unittest {
 	// A hash table is owned and copied like the other containers.
 	int* table = fp.hashtable.create!int();
 	assert(table !is null);
-	assert(fp.hashtable.insert(table, 7) !is null);
+	assert(fp.hashtable.insert(fp.hashtable.Set!int(), table, 7) !is null);
 	Owned!int owner = Owned!int(table);
 	Owned!int twin;
 	assert(copyInto(twin, owner));
-	assert(twin.p !is owner.p && fp.hashtable.contains(twin.p, 7));
+	assert(twin.p !is owner.p && fp.hashtable.contains(fp.hashtable.Set!int(), twin.p, 7));
 	assert(equal(twin, owner) && contentHash(twin) == contentHash(owner));
 	endLifetime(twin);
 
 	// Handles compare by what they own: a hash table in any order, a sequence in order, and nothing alike however it is held.
 	int* reordered = fp.hashtable.create!int();
-	foreach (key; [9, 7]) assert(fp.hashtable.insert(reordered, key) !is null);
-	assert(fp.hashtable.insert(owner.p, 9) !is null);
+	foreach (key; [9, 7]) assert(fp.hashtable.insert(fp.hashtable.Set!int(), reordered, key) !is null);
+	assert(fp.hashtable.insert(fp.hashtable.Set!int(), owner.p, 9) !is null);
 	Owned!int other = Owned!int(reordered);
 	assert(equal(owner, other) && contentHash(owner) == contentHash(other));
-	assert(fp.hashtable.insert(reordered, 8) !is null);
+	assert(fp.hashtable.insert(fp.hashtable.Set!int(), reordered, 8) !is null);
 	assert(!equal(owner, other));
 	endLifetime(other);
 	endLifetime(owner);

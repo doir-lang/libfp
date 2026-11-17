@@ -589,10 +589,10 @@ unittest {
 	assert(stackText is null && onStack[0] == 'h');
 	static import fp.hashtable;
 	char* table = fp.hashtable.create!char();
-	assert(table !is null && fp.hashtable.insert(table, 'h') !is null);
+	assert(table !is null && fp.hashtable.insert(fp.hashtable.Set!char(), table, 'h') !is null);
 	free(table);
 	free(cast(const char*) table);
-	assert(table !is null && fp.hashtable.contains(table, 'h'));
+	assert(table !is null && fp.hashtable.contains(fp.hashtable.Set!char(), table, 'h'));
 	fp.hashtable.free(table);
 }
 

@@ -25,6 +25,17 @@ version(DigitalMars) {
 			~ "these sources with DMD without running them, set -version=FpAllowDMD.");
 }
 
+version (Windows) version (D_BetterC) {
+	static import ldc.attributes;
+
+	// MSVC's linker resolves references even from template code nothing calls, and a `Nullable`'s `toHash` hashes slices through this, which druntime defines.
+	private @(ldc.attributes.weak) pragma(mangle, "_D4core8internal4hash19_bytesHashUnalignedFNaNbNiNeMAxhmZm")
+	size_t bytesHashUnaligned(scope const(ubyte)[] bytes, size_t seed) pure @trusted @nogc nothrow {
+		foreach (b; bytes) seed = (seed ^ b) * 0x100000001B3;
+		return seed;
+	}
+}
+
 
 /// Signature of the function that allocates, reallocates and frees the raw memory behind every libfp container.
 /// Its semantics mirror C's `realloc`:

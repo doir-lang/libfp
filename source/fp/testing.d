@@ -212,14 +212,14 @@ char* temporaryFile() @trusted {
 	}
 }
 
-/// A temporary file open for writing, as `openScratchFile` makes it, for a test to print into through `descriptor` and read back from `path`; `free` closes and removes it.
+/// A temporary file open for reading and writing, as `openScratchFile` makes it, for a test to print into through `descriptor` and read back through it, after `fp.io.rewind`, or from `path`; `free` closes and removes it.
 struct ScratchFile {
 	char* path; /// The file's path, an fp string.
-	int descriptor; /// A descriptor writing to the file, from its start.
+	int descriptor; /// A descriptor reading and writing the file, from its start.
 	private core.stdc.stdio.FILE* file;
 }
 
-/// Creates a temporary file, as `temporaryFile` does, and opens it for writing.
+/// Creates a temporary file, as `temporaryFile` does, and opens it for reading and writing.
 ///
 /// Returns null if the file cannot be created or opened or an allocation is refused, leaving no file behind.
 ///
@@ -229,13 +229,15 @@ struct ScratchFile {
 /// auto scratch = openScratchFile();
 /// assert(!scratch.isNull);
 /// scope(exit) free(scratch.get);
-/// assert(fp.io.writeAll(scratch.get.descriptor, "printed"));
+/// char[7] back;
+/// assert(fp.io.writeAll(scratch.get.descriptor, "printed") && fp.io.rewind(scratch.get.descriptor));
+/// assert(fp.io.readSome(scratch.get.descriptor, back[]) == 7 && back == "printed");
 /// ---
 std.typecons.Nullable!ScratchFile openScratchFile() @trusted {
 	ScratchFile scratch;
 	scratch.path = temporaryFile();
 	if (scratch.path is null) return typeof(return).init;
-	scratch.file = core.stdc.stdio.fopen(scratch.path, "wb");
+	scratch.file = core.stdc.stdio.fopen(scratch.path, "w+b");
 	if (scratch.file is null) {
 		cast(void) fp.io.removeFile(fp.string.slice(scratch.path));
 		fp.string.free(scratch.path);
