@@ -1,12 +1,19 @@
-/// Input and output, in `fp.io.descriptor` (raw descriptors and pipes).
-/// Importing `fp.io` re-exports it.
+/// Input and output, organized into `fp.io.file` (paths, whole files, and memory mappings) and `fp.io.descriptor` (raw descriptors and pipes).
+/// Importing `fp.io` re-exports all two submodules.
 ///
 /// Examples:
 /// ---
-/// auto descriptor = openFile("dub.json");
-/// assert(!descriptor.isNull);
-/// assert(close(descriptor.get));
+/// import fp.string : size;
+/// auto text = readFile("dub.json");
+/// assert(!text.isNull);
+/// assert(text.get.size > 0);
+/// fp.string.free(text.get);
+/// auto mapped = map("dub.json");
+/// assert(!mapped.isNull);
+/// assert(mapped.get.bytes.length > 0);
+/// mapped.get.free();
 /// ---
 module fp.io;
 
 public import fp.io.descriptor;
+public import fp.io.file;

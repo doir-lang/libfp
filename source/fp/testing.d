@@ -12,6 +12,7 @@
 /// ---
 module fp.testing;
 
+static import core.stdc.stdio;
 static import fp.dynarray;
 static import fp.io;
 static import fp.pointer;
@@ -187,10 +188,11 @@ fp.string.String temporaryDirectory() @trusted {
 ///
 /// Examples:
 /// ---
-/// static import core.stdc.stdio;
+/// static import fp.io;
 /// static import fp.string;
 /// auto path = temporaryFile();
-/// assert(!path.isNull && core.stdc.stdio.remove(path.ptr) == 0);
+/// assert(!path.isNull);
+/// assert(fp.io.removeFile(fp.string.slice(path)));
 /// fp.string.free(path);
 /// ---
 fp.string.String temporaryFile() @trusted {
@@ -247,6 +249,71 @@ fp.string.String temporaryFile() @trusted {
 	}
 }
 
+/// A temporary file open for reading and writing, as `openScratchFile` makes it; `free` closes and removes it.
+struct ScratchFile {
+	fp.string.String path; /// The file's path.
+	fp.io.Descriptor descriptor; /// A descriptor reading and writing the file, from its start.
+	/// Backing C `FILE*` handle for the scratch file.
+	core.stdc.stdio.FILE* file;
+}
+
+/// Creates a temporary file, as `temporaryFile` does, and opens it for reading and writing.
+///
+/// Returns null if the file cannot be created or opened or an allocation is refused, leaving no file behind.
+///
+/// Returns: Open `ScratchFile`, or an empty `Nullable` on creation, open, or allocation failure.
+///
+/// Examples:
+/// ---
+/// static import fp.io;
+/// auto scratch = openScratchFile();
+/// assert(!scratch.isNull);
+/// scope(exit) free(scratch.get);
+/// char[7] back;
+/// assert(fp.io.writeAll(scratch.get.descriptor, "printed"));
+/// assert(fp.io.rewind(scratch.get.descriptor));
+/// assert(fp.io.readSome(scratch.get.descriptor, back[]) == 7);
+/// assert(back == "printed");
+/// ---
+std.typecons.Nullable!ScratchFile openScratchFile() @trusted {
+	ScratchFile scratch;
+	scratch.path = temporaryFile();
+	if (scratch.path.isNull) return typeof(return).init;
+	scratch.file = core.stdc.stdio.fopen(scratch.path.ptr, "w+b");
+	if (scratch.file is null) {
+		cast(void) fp.io.removeFile(scratch.path.slice);
+		fp.string.free(scratch.path);
+		return typeof(return).init;
+	}
+	scratch.descriptor = fp.io.Descriptor(core.stdc.stdio.fileno(scratch.file));
+
+	assert(scratch.descriptor.raw >= 0, "an open stream has a descriptor");
+	return typeof(return)(scratch);
+}
+
+/// Closes and removes the file `scratch` names, and frees its path, leaving `scratch` empty.
+/// A close or removal that fails is ignored, which can leave the file behind; it reports nothing.
+///
+/// Params:
+///   scratch = Scratch file to close, delete, and clear.
+///
+/// Examples:
+/// ---
+/// auto scratch = openScratchFile();
+/// assert(!scratch.isNull);
+/// free(scratch.get);
+/// assert(scratch.get.path.isNull);
+/// ---
+void free(ref ScratchFile scratch) @trusted {
+	assert(scratch.file !is null, "the scratch file is open");
+	assert(!scratch.path.isNull, "the scratch file has a path");
+
+	cast(void) core.stdc.stdio.fclose(scratch.file);
+	cast(void) fp.io.removeFile(scratch.path.slice);
+	fp.string.free(scratch.path);
+	scratch = ScratchFile.init;
+}
+
 
 // --- private helpers ---------------------------------------------------------
 
@@ -301,7 +368,7 @@ version(unittest) {
 	assert(refusedAfter, "a spent budget refuses acquisitions");
 }
 
-unittest { // temporary files are new, empty and distinct, inside a directory without a trailing separator
+unittest { // temporary files are new, empty and distinct, inside a directory without a trailing separator; scratch files print into one
 	auto directory = temporaryDirectory();
 	assert(!directory.isNull, "the temporary directory is named");
 	scope(exit) fp.string.free(directory);
@@ -324,24 +391,56 @@ unittest { // temporary files are new, empty and distinct, inside a directory wi
 		assert(fp.string.slice(trimmed) == "/tmp", "trailing slashes are dropped from TMPDIR");
 	}
 
-	static import core.stdc.stdio;
 	auto first = temporaryFile();
 	auto second = temporaryFile();
-	assert(!first.isNull && !second.isNull && !fp.string.equal(first, second));
-	assert(fp.string.slice(first)[0 .. fp.string.size(directory)] == fp.string.slice(directory));
-	auto opened = fp.io.openFile(fp.string.slice(first));
-	char[1] probe;
-	assert(!opened.isNull && fp.io.readSome(opened.get, probe[]) == 0 && fp.io.close(opened.get));
-	assert(core.stdc.stdio.remove(first.ptr) == 0 && core.stdc.stdio.remove(second.ptr) == 0);
+	assert(!first.isNull, "a temporary file is made");
+	assert(!second.isNull, "a second temporary file is made");
+	assert(!fp.string.equal(first, second), "each temporary file has its own name");
+	assert(fp.string.slice(first)[0 .. fp.string.size(directory)] == fp.string.slice(directory), "temporary files are made in the temporary directory");
+	const empty = fp.io.readFile(fp.string.slice(first));
+	assert(!empty.isNull, "a new temporary file reads");
+	assert(empty.get.isNull, "a new temporary file is empty");
+	assert(fp.io.removeFile(fp.string.slice(first)), "the first temporary file is removed");
+	assert(fp.io.removeFile(fp.string.slice(second)), "the second temporary file is removed");
 	fp.string.free(first);
 	fp.string.free(second);
 
-	for (size_t budget = 0;; ++budget) {
-		auto previous = limitAllocations(budget);
+	auto scratch = openScratchFile();
+	assert(!scratch.isNull, "a scratch file opens");
+	auto scratchPath = fp.string.clone(scratch.get.path).get;
+	scope(exit) fp.string.free(scratchPath);
+	assert(fp.io.writeAll(scratch.get.descriptor, "printed"));
+	auto printed = fp.io.readFile(fp.string.slice(scratchPath));
+	assert(!printed.isNull && fp.string.equal(printed.get, "printed"));
+	fp.string.free(printed.get);
+	free(scratch.get);
+	assert(scratch.get.path.isNull, "freeing a scratch file empties it");
+	assert(fp.io.readFile(fp.string.slice(scratchPath)).isNull, "freeing a scratch file removes it");
+	const refused = limitAllocations(0);
+	immutable refusedScratch = openScratchFile().isNull;
+	restoreAllocator(refused);
+	assert(refusedScratch, "a scratch file whose name is refused is not made");
+
+	// A scratch file made but then not openable is removed.
+	// Masking the owner's write bit lets mkstemp create it but denies writing.
+	version(WASI) {} else version(Posix) {
+		static import core.sys.posix.sys.stat;
+		static import core.sys.posix.unistd;
+		if (core.sys.posix.unistd.geteuid() != 0) {
+			immutable previousMask = core.sys.posix.sys.stat.umask(core.sys.posix.sys.stat.S_IWUSR);
+			immutable denied = openScratchFile().isNull;
+			cast(void) core.sys.posix.sys.stat.umask(previousMask);
+			assert(denied, "a scratch file that cannot be opened for writing is not returned");
+		}
+	}
+
+	bool madeOnce = false;
+	foreach (budget; 0 .. budgetLimit) {
+		const previous = limitAllocations(budget);
 		auto rationed = temporaryFile();
 		restoreAllocator(previous);
 		if (rationed.isNull) continue;
-		assert(core.stdc.stdio.remove(rationed.ptr) == 0);
+		assert(fp.io.removeFile(fp.string.slice(rationed)), "a granted temporary file exists to remove");
 		fp.string.free(rationed);
 		madeOnce = true;
 		break;
@@ -349,15 +448,19 @@ unittest { // temporary files are new, empty and distinct, inside a directory wi
 	assert(madeOnce, "some budget let a temporary file be made");
 
 	// A directory that does not exist holds no file.
-	version(Posix) { version(WASI) {} else {
-		static import core.stdc.stdlib;
-		static import core.sys.posix.stdlib;
-		const(char)* saved = core.stdc.stdlib.getenv("TMPDIR");
-		auto kept = saved is null ? fp.string.String.init : fp.string.clone(fp.string.slice(saved)).get(fp.string.String.init);
-		scope(exit) fp.string.free(kept);
-		assert(saved is null || !kept.isNull);
-		assert(core.sys.posix.stdlib.setenv("TMPDIR", "/nonexistent-fp-directory", 1) == 0);
-		assert(temporaryFile().isNull);
-		assert((kept.isNull ? core.sys.posix.stdlib.unsetenv("TMPDIR") : core.sys.posix.stdlib.setenv("TMPDIR", kept.ptr, 1)) == 0);
-	}}
+	version(Posix) {
+		version(WASI) {} else {
+			static import core.stdc.stdlib;
+			static import core.sys.posix.stdlib;
+			const(char)* saved = core.stdc.stdlib.getenv("TMPDIR");
+			auto kept = saved is null ? fp.string.String.init : fp.string.clone(fp.string.sliceTerminated(saved)).get(fp.string.String.init);
+			scope(exit) fp.string.free(kept);
+			assert(saved is null || !kept.isNull, "TMPDIR's value is saved");
+			assert(core.sys.posix.stdlib.setenv("TMPDIR", "/nonexistent-fp-directory", 1) == 0, "TMPDIR is pointed at a missing directory");
+			assert(temporaryFile().isNull, "no temporary file is made in a missing directory");
+			assert(openScratchFile().isNull, "no scratch file is made in a missing directory");
+			immutable restoredDirectory = kept.isNull ? core.sys.posix.stdlib.unsetenv("TMPDIR") : core.sys.posix.stdlib.setenv("TMPDIR", kept.ptr, 1);
+			assert(restoredDirectory == 0, "TMPDIR is put back");
+		}
+	}
 }
