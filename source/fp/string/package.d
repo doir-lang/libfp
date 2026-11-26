@@ -7,6 +7,8 @@
 /// Functions that mutate a `String` take it by `ref` and return `false` on refusal, leaving it unchanged.
 /// Searches return an index or `fp.pointer.notFound`.
 ///
+/// Character classes and case are in `fp.string.ascii`.
+///
 /// Examples:
 /// ---
 /// auto text = clone("Hello").get;
@@ -25,6 +27,7 @@ static import core.stdc.string;
 static import fp.algorithms;
 static import fp.dynarray;
 static import fp.pointer;
+import ascii = fp.string.ascii;
 version(unittest) static import fp.testing;
 
 
@@ -543,7 +546,8 @@ bool endsWith(H, N)(H haystack, N needle) @trusted if (isStringLike!H && isNeedl
 /// assert("  \tvalue ".trimStart == "value ");
 /// assert("--x".trimStart("-") == "x");
 /// ---
-auto trimStart(S)(S text, const(char)[] characters = " \t\n\v\f\r") if (isStringLike!S) {
+auto trimStart(S)(S text, const(char)[] characters = fp.string.ascii.whitespace) if (isStringLike!S) {
+	// `auto` keeps `text`'s qualifier, which `slice` preserves.
 	auto view = slice(text);
 	size_t start = 0;
 	while (start < view.size && among(characters, view[start]))
@@ -568,7 +572,8 @@ auto trimStart(S)(S text, const(char)[] characters = " \t\n\v\f\r") if (isString
 /// assert("x--".trimEnd("-") == "x");
 /// assert("  ".trimEnd(" ") == "");
 /// ---
-auto trimEnd(S)(S text, const(char)[] characters = " \t\n\v\f\r") if (isStringLike!S) {
+auto trimEnd(S)(S text, const(char)[] characters = fp.string.ascii.whitespace) if (isStringLike!S) {
+	// `auto` keeps `text`'s qualifier, which `slice` preserves.
 	auto view = slice(text);
 	size_t end = view.size;
 	while (end > 0 && among(characters, view[end - 1]))
@@ -593,7 +598,8 @@ auto trimEnd(S)(S text, const(char)[] characters = " \t\n\v\f\r") if (isStringLi
 /// assert("--x-".trim("-") == "x");
 /// assert(" \n ".trim == "");
 /// ---
-auto trim(S)(S text, const(char)[] characters = " \t\n\v\f\r") if (isStringLike!S) {
+auto trim(S)(S text, const(char)[] characters = fp.string.ascii.whitespace) if (isStringLike!S) {
+	// `auto` keeps `text`'s qualifier, which `slice` preserves.
 	auto view = slice(text);
 	size_t start = 0;
 	size_t end = view.size;

@@ -14,6 +14,7 @@ private alias modules = imported!"std.meta".AliasSeq!(
 	"fp.algorithms.sort",
 	"fp.hashtable",
 	"fp.string",
+	"fp.string.ascii",
 	"fp.testing",
 );
 
