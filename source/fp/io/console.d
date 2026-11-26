@@ -154,19 +154,20 @@ bool enableAnsiColorsAndUTF8() @trusted {
 	assert(emptyNamed.get == 0, "printing nothing to a named descriptor writes zero bytes");
 
 	// `abort` writes every piece to standard error before it ends with `SIGABRT`, so point standard error at a scratch file while it runs.
-	version(Posix) static if (fp.testing.catchesAborts) {
-		static import core.sys.posix.unistd;
-		auto abortScratch = fp.testing.openScratchFile();
-		assert(!abortScratch.isNull, "handle is non-null as expected");
-		scope(exit) fp.testing.free(abortScratch.get);
-		immutable savedError = core.sys.posix.unistd.dup(Console.error.raw);
-		assert(savedError >= 0 && core.sys.posix.unistd.dup2(abortScratch.get.descriptor.raw, Console.error.raw) == Console.error.raw);
-		immutable aborted = fp.testing.aborts(() { abort("fp.io: ", -5, ' ', 7u, '\n'); });
-		assert(core.sys.posix.unistd.dup2(savedError, Console.error.raw) == Console.error.raw && core.sys.posix.unistd.close(savedError) == 0);
-		assert(aborted);
-		auto reported = fp.io.file.readFile(fp.string.slice(abortScratch.get.path));
-		assert(!reported.isNull && fp.string.equal(reported.get, "fp.io: -5 7\n"), "string comparison matches expected");
-		fp.string.free(reported.get);
+	version(Posix) {
+		static if (fp.testing.catchesAborts) {
+			auto abortScratch = fp.testing.openScratchFile();
+			assert(!abortScratch.isNull, "a scratch file opens");
+			scope(exit) fp.testing.free(abortScratch.get);
+			auto redirected = fp.testing.redirect(Console.error, abortScratch.get.descriptor).get;
+			immutable aborted = fp.testing.aborts(() { abort("fp.io: ", -5, ' ', 7u, ' ', wchar('é'), dchar(0x1F600), cast(dchar) 0xD800, '\n'); });
+			fp.testing.restore(redirected);
+			assert(aborted, "abort ends the attempt with SIGABRT");
+			auto reported = fp.io.file.readFile(fp.string.slice(abortScratch.get.path));
+			assert(!reported.isNull, "the redirected report reads back");
+			assert(fp.string.equal(reported.get, "fp.io: -5 7 é\U0001F600\uFFFD\n"), "abort writes numbers in decimal and characters as UTF-8");
+			fp.string.free(reported.get);
+		}
 	}
 
 	// Terminals other than Windows' console already take UTF-8 and ANSI escapes; whether a Windows test run has a console varies.

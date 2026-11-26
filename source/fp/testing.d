@@ -1,4 +1,4 @@
-/// Helpers for tests of code built on libfp: an allocator that refuses on demand, so every path that handles a refused allocation can be reached, and temporary files.
+/// Test utilities for `-betterC` code built on libfp: a test runner (`runTests`), allocation-failure injection (`limitAllocations`, `acquisitionRefused`), scratch files, descriptor redirection, abort catching, and debugger breakpoints (`breakpoint`, `debuggerAttached`, `breakpointIfDebugging`, `countBreakpoints`).
 ///
 /// Examples:
 /// ---
@@ -314,6 +314,87 @@ void free(ref ScratchFile scratch) @trusted {
 	scratch = ScratchFile.init;
 }
 
+/// A descriptor `redirect` pointed elsewhere, and a duplicate of where it pointed before, which `restore` puts back.
+struct Redirected {
+	fp.io.Descriptor descriptor; /// The descriptor redirected.
+	/// Saved duplicate of the redirected file descriptor.
+	fp.io.Descriptor saved;
+}
+
+/// Points the open descriptor `descriptor`, such as `fp.io.Console.error`, where the open descriptor `target` points, such as a `ScratchFile`'s, so a test can quiet or read back what a call writes there; `restore` puts it back.
+///
+/// Returns an empty `Nullable` if `descriptor` could not be duplicated or redirected, leaving it as it was, and always on WASI, which cannot renumber descriptors this way.
+///
+/// Params:
+///   descriptor = File descriptor.
+///   target = Open descriptor that `descriptor` should temporarily point to.
+///
+/// Returns: `Redirected` guard for `restore`, or an empty `Nullable` on failure or WASI.
+///
+/// Examples:
+/// ---
+/// static import fp.io;
+/// static import fp.string;
+/// auto scratch = openScratchFile();
+/// scope(exit) free(scratch.get);
+/// version(WASI) {} else {
+/// 	auto redirected = redirect(fp.io.Console.error, scratch.get.descriptor).get;
+/// 	assert(!fp.io.print(fp.io.Console.error, "quiet").isNull);
+/// 	restore(redirected);
+/// 	auto written = fp.io.readFile(fp.string.slice(scratch.get.path)).get;
+/// 	scope(exit) fp.string.free(written);
+/// 	assert(fp.string.equal(written, "quiet"));
+/// }
+/// ---
+std.typecons.Nullable!Redirected redirect(fp.io.Descriptor descriptor, fp.io.Descriptor target) @trusted {
+	version(WASI) {
+		return typeof(return).init;
+	} else {
+		version(Windows) {
+			immutable saved = _dup(descriptor.raw);
+			immutable moved = saved >= 0 && _dup2(target.raw, descriptor.raw) == 0;
+		} else {
+			static import core.sys.posix.unistd;
+			immutable saved = core.sys.posix.unistd.dup(descriptor.raw);
+			immutable moved = saved >= 0 && core.sys.posix.unistd.dup2(target.raw, descriptor.raw) == descriptor.raw;
+		}
+		assert(!moved || saved != descriptor.raw, "the saved duplicate is a different descriptor");
+		if (moved) return typeof(return)(Redirected(descriptor, fp.io.Descriptor(saved)));
+		if (saved >= 0) cast(void) fp.io.close(fp.io.Descriptor(saved));
+		return typeof(return).init;
+	}
+}
+
+/// Points `redirected.descriptor` back where it pointed before `redirect`, closes the duplicate, and leaves `redirected` empty.
+/// A `dup2` or `close` that fails is ignored, which can leave the descriptor redirected; it reports nothing.
+///
+/// Params:
+///   redirected = Redirection guard to undo and clear.
+///
+/// Examples:
+/// ---
+/// static import fp.io;
+/// auto scratch = openScratchFile();
+/// scope(exit) free(scratch.get);
+/// auto redirected = redirect(fp.io.Console.output, scratch.get.descriptor);
+/// if (!redirected.isNull) restore(redirected.get);
+/// ---
+void restore(ref Redirected redirected) @trusted {
+	assert(redirected.descriptor.raw >= 0, "the redirected descriptor is open");
+	assert(redirected.saved.raw >= 0, "the saved duplicate is open");
+
+	version(WASI) {} else {
+		version(Windows) {
+			cast(void) _dup2(redirected.saved.raw, redirected.descriptor.raw);
+		} else {
+			static import core.sys.posix.unistd;
+			cast(void) core.sys.posix.unistd.dup2(redirected.saved.raw, redirected.descriptor.raw);
+		}
+		cast(void) fp.io.close(redirected.saved);
+	}
+	redirected = Redirected.init;
+}
+
 
 // --- catching abort ----------------------------------------------------------
 
@@ -588,6 +669,14 @@ version(WASI) {
 	private __gshared size_t temporaryFiles;
 }
 
+version(Windows) {
+	private extern(C) {
+		int _dup(int descriptor);
+		int _dup2(int from, int to);
+		int _close(int descriptor);
+	}
+}
+
 // druntime passes `sigjmp_buf` by value and lacks it on Darwin, so these take an oversized buffer by pointer.
 version(WASI) {} else version(Posix) {
 	static import core.sys.posix.signal;
@@ -728,7 +817,7 @@ version(unittest) {
 	assert(refusedAfter, "a spent budget refuses acquisitions");
 }
 
-unittest { // temporary files are new, empty and distinct, inside a directory without a trailing separator; scratch files print into one
+@system unittest {
 	auto directory = temporaryDirectory();
 	assert(!directory.isNull, "the temporary directory is named");
 	scope(exit) fp.string.free(directory);
@@ -769,9 +858,34 @@ unittest { // temporary files are new, empty and distinct, inside a directory wi
 	assert(!scratch.isNull, "a scratch file opens");
 	auto scratchPath = fp.string.clone(scratch.get.path).get;
 	scope(exit) fp.string.free(scratchPath);
-	assert(fp.io.writeAll(scratch.get.descriptor, "printed"));
+	assert(fp.io.writeAll(scratch.get.descriptor, "printed"), "writing to the scratch file succeeds");
+	// A descriptor redirected into the scratch file writes there until it is restored, and one that is not open cannot be redirected.
+	version(WASI) {
+		assert(redirect(fp.io.Console.error, scratch.get.descriptor).isNull, "WASI cannot redirect descriptors");
+	} else {
+		auto pipe = fp.io.createPipe().get;
+		auto redirected = redirect(pipe.writing, scratch.get.descriptor).get;
+		assert(redirected.descriptor == pipe.writing, "the guard names the redirected descriptor");
+		assert(fp.io.writeAll(pipe.writing, " twice"), "writing through the redirected descriptor succeeds");
+		restore(redirected);
+		assert(redirected.descriptor == fp.io.Descriptor.init, "restoring empties the guard");
+		assert(fp.io.writeAll(pipe.writing, "piped"), "writing to the restored descriptor succeeds");
+		char[5] piped;
+		assert(fp.io.readSome(pipe.reading, piped[]) == 5, "the restored descriptor writes to the pipe again");
+		assert(piped == "piped", "only what was written after restoring reached the pipe");
+		assert(fp.io.close(pipe.reading), "closing the reading end succeeds");
+		assert(fp.io.close(pipe.writing), "closing the writing end succeeds");
+		assert(redirect(fp.io.Descriptor.init, scratch.get.descriptor).isNull, "a descriptor that is not open cannot be redirected");
+		assert(redirect(fp.io.Console.error, fp.io.Descriptor.init).isNull, "a descriptor cannot be pointed at one that is not open");
+	}
 	auto printed = fp.io.readFile(fp.string.slice(scratchPath));
-	assert(!printed.isNull && fp.string.equal(printed.get, "printed"));
+	version(WASI) {
+		immutable expected = "printed";
+	} else {
+		immutable expected = "printed twice";
+	}
+	assert(!printed.isNull, "the scratch file reads back");
+	assert(fp.string.equal(printed.get, expected), "the scratch file holds what was written and redirected to it");
 	fp.string.free(printed.get);
 	free(scratch.get);
 	assert(scratch.get.path.isNull, "freeing a scratch file empties it");
