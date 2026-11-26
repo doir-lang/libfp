@@ -315,7 +315,260 @@ void free(ref ScratchFile scratch) @trusted {
 }
 
 
-// --- private helpers ---------------------------------------------------------
+// --- catching abort ----------------------------------------------------------
+
+/// Whether `aborts` exists: on WASI `abort` traps, ending every thread, so nothing can catch it.
+///
+/// Examples:
+/// ---
+/// static if (catchesAborts) assert(!aborts(() {}));
+/// ---
+version(WASI) {
+	enum bool catchesAborts = false;
+} else {
+	/// Ditto
+	enum bool catchesAborts = true;
+}
+
+version(WASI) {} else {
+	/// Runs `attempt` and reports whether it called C's `abort`, as `fp.io.abort` does, by catching its `SIGABRT` and jumping back out of the handler.
+	/// An abort abandons `attempt` where it stood: its `scope(exit)` blocks do not run and what it allocated leaks, so keep it small.
+	/// It installs a process-wide `SIGABRT` handler and jumps through one process-wide buffer, so no two threads may use it at once.
+	/// It cannot fail; it asserts if the handler cannot be installed.
+	/// It exists only where `catchesAborts` is true.
+	///
+	/// Params:
+	///   attempt = Code that may call `abort`.
+	///
+	/// Returns: True if `attempt` aborted, false if it returned.
+	///
+	/// Examples:
+	/// ---
+	/// static import fp.io;
+	/// static if (catchesAborts) {
+	/// 	assert(aborts(() { fp.io.abort("fp.testing: an expected abort\n"); }));
+	/// 	assert(!aborts(() {}));
+	/// }
+	/// ---
+	bool aborts(scope void delegate() @nogc nothrow attempt) @trusted {
+		version(Posix) {
+			core.sys.posix.signal.sigaction_t action, saved;
+			immutable emptied = core.sys.posix.signal.sigemptyset(&action.sa_mask) == 0;
+			assert(emptied, "an empty signal mask can always be made");
+			action.sa_handler = &onAbort;
+			immutable installed = core.sys.posix.signal.sigaction(core.sys.posix.signal.SIGABRT, &action, &saved) == 0;
+		} else version(Windows) {
+			AbortHandler saved = signal(windowsSigabrt, &onAbort);
+			immutable installed = saved !is signalError;
+		}
+		assert(installed, "the SIGABRT handler installs");
+
+		// `setjmp` records the frame it was called from, so it must be called here, in the frame being returned to.
+		version(FpUnderscoredSigsetjmp) {
+			immutable landed = __sigsetjmp(abortEscape.ptr, 1) != 0;
+		} else version(Posix) {
+			immutable landed = sigsetjmp(abortEscape.ptr, 1) != 0;
+		} else version(Windows) {
+			immutable landed = _setjmp(abortEscape.ptr, null) != 0;
+		}
+
+		// `__gshared` because a local's value across a `longjmp` is whatever the optimiser left in its register.
+		__gshared bool aborted;
+		aborted = true;
+		if (!landed) {
+			attempt();
+			aborted = false;
+		}
+
+		version(Posix) {
+			immutable restored = core.sys.posix.signal.sigaction(core.sys.posix.signal.SIGABRT, &saved, null) == 0;
+			assert(restored, "the previous SIGABRT handler goes back");
+		} else version(Windows) {
+			cast(void) signal(windowsSigabrt, saved);
+		}
+		return aborted;
+	}
+}
+
+
+// --- breakpoints -------------------------------------------------------------
+
+/// Whether `breakpoint` traps and `countBreakpoints` exists: on WASI WebAssembly has no resumable trap instruction, so `breakpoint` is a no-op and nothing is caught.
+///
+/// Examples:
+/// ---
+/// static if (catchesBreakpoints) assert(countBreakpoints(() { breakpoint(); }) == 1);
+/// ---
+version(WASI) {
+	enum bool catchesBreakpoints = false;
+} else {
+	/// Ditto
+	enum bool catchesBreakpoints = true;
+}
+
+/// Triggers a debugger breakpoint: `int 3` on x86/x86-64, `brk` on Linux and Windows AArch64, `raise(SIGTRAP)` on other POSIX targets, and a no-op on WASI.
+/// Without an attached debugger or a handler such as `countBreakpoints`, trapping terminates the process with `SIGTRAP` on POSIX or `EXCEPTION_BREAKPOINT` on Windows.
+///
+/// Examples:
+/// ---
+/// static if (catchesBreakpoints) {
+/// 	assert(countBreakpoints(() { breakpoint(); }) == 1);
+/// } else {
+/// 	breakpoint();
+/// }
+/// ---
+pragma(inline, true)
+void breakpoint() @trusted {
+	version(WASI) {
+		// WebAssembly has no resumable debug trap; `llvm_debugtrap` lowers to `unreachable`.
+	} else version(Windows) {
+		version(LDC) {
+			static import ldc.intrinsics;
+			ldc.intrinsics.llvm_debugtrap();
+		} else {
+			static import core.sys.windows.winbase;
+			core.sys.windows.winbase.DebugBreak();
+		}
+	} else version(Posix) {
+		version(LDC) {
+			version(X86_64) {
+				static import ldc.intrinsics;
+				ldc.intrinsics.llvm_debugtrap();
+			} else version(X86) {
+				static import ldc.intrinsics;
+				ldc.intrinsics.llvm_debugtrap();
+			} else version(linux) {
+				version(AArch64) {
+					static import ldc.intrinsics;
+					ldc.intrinsics.llvm_debugtrap();
+				} else {
+					cast(void) raiseSignal(core.sys.posix.signal.SIGTRAP);
+				}
+			} else {
+				cast(void) raiseSignal(core.sys.posix.signal.SIGTRAP);
+			}
+		} else {
+			cast(void) raiseSignal(core.sys.posix.signal.SIGTRAP);
+		}
+	}
+}
+
+/// Reports whether a debugger is currently attached to this process: `IsDebuggerPresent` on Windows, `TracerPid` in `/proc/self/status` on Linux, `P_TRACED` from `sysctl` on macOS, and `false` on WASI or other platforms.
+/// Performs no heap allocation.
+///
+/// Returns: `true` if a debugger is detected, `false` otherwise.
+///
+/// Examples:
+/// ---
+/// cast(void) debuggerAttached();
+/// ---
+bool debuggerAttached() @trusted {
+	version(Windows) {
+		static import core.sys.windows.winbase;
+		return core.sys.windows.winbase.IsDebuggerPresent() != 0;
+	} else version(linux) {
+		auto status = fp.io.openFile("/proc/self/status");
+		if (status.isNull) return false;
+		scope(exit) cast(void) fp.io.close(status.get);
+		char[4096] buffer;
+		immutable size = fp.io.readSome(status.get, buffer[]);
+		if (size <= 0) return false;
+		return tracerPidNonZero(buffer[0 .. size]);
+	} else version(OSX) {
+		static import core.stdc.string;
+		static import core.sys.darwin.sys.sysctl;
+		static import core.sys.posix.unistd;
+		ubyte[648] info;
+		size_t infoSize = info.sizeof;
+		int[4] mib = [
+			core.sys.darwin.sys.sysctl.CTL_KERN,
+			core.sys.darwin.sys.sysctl.KERN_PROC,
+			core.sys.darwin.sys.sysctl.KERN_PROC_PID,
+			core.sys.posix.unistd.getpid(),
+		];
+		if (core.sys.darwin.sys.sysctl.sysctl(mib.ptr, 4, info.ptr, &infoSize, null, 0) != 0 || infoSize < 36) return false;
+		int flags;
+		core.stdc.string.memcpy(&flags, info.ptr + 32, flags.sizeof);
+		return (flags & 0x00000800) != 0;
+	} else {
+		return false;
+	}
+}
+
+/// Triggers `breakpoint` only when `debuggerAttached` is true, and does nothing otherwise, so diagnostic breakpoints left in code do not terminate unattached runs.
+///
+/// Examples:
+/// ---
+/// static if (catchesBreakpoints) {
+/// 	immutable hits = countBreakpoints(() { breakpointIfDebugging(); });
+/// 	assert(hits == (debuggerAttached() ? 1 : 0));
+/// } else {
+/// 	breakpointIfDebugging();
+/// }
+/// ---
+pragma(inline, true)
+void breakpointIfDebugging() @trusted {
+	if (debuggerAttached()) breakpoint();
+}
+
+version(WASI) {} else {
+	/// Runs `attempt`, catching every breakpoint it hits and resuming execution after each one, and returns how many breakpoints fired.
+	/// It installs a process-wide `SIGTRAP` handler on POSIX or a vectored exception handler on Windows, so no two threads may use it at once and calls may not nest.
+	/// It cannot fail; it asserts if the handler cannot be installed or removed.
+	/// It exists only where `catchesBreakpoints` is true.
+	///
+	/// Params:
+	///   attempt = Code that may trigger `breakpoint`.
+	///
+	/// Returns: Number of breakpoints hit while `attempt` ran.
+	///
+	/// Examples:
+	/// ---
+	/// static if (catchesBreakpoints) {
+	/// 	assert(countBreakpoints(() {}) == 0);
+	/// 	assert(countBreakpoints(() { breakpoint(); breakpoint(); }) == 2);
+	/// }
+	/// ---
+	size_t countBreakpoints(scope void delegate() @nogc nothrow attempt) @trusted {
+		assert(!catchingBreakpoints, "already catching breakpoints");
+
+		version(Posix) {
+			core.sys.posix.signal.sigaction_t action, saved;
+			immutable emptied = core.sys.posix.signal.sigemptyset(&action.sa_mask) == 0;
+			assert(emptied, "an empty signal mask can always be made");
+			action.sa_sigaction = &onBreakpoint;
+			action.sa_flags = core.sys.posix.signal.SA_SIGINFO;
+			immutable installed = core.sys.posix.signal.sigaction(core.sys.posix.signal.SIGTRAP, &action, &saved) == 0;
+			assert(installed, "the SIGTRAP handler installs");
+		} else version(Windows) {
+			static import core.sys.windows.winbase;
+			void* handle;
+			handle = core.sys.windows.winbase.AddVectoredExceptionHandler(1, &onBreakpoint);
+			assert(handle !is null, "the breakpoint handler installs");
+		}
+
+		breakpointHits = 0;
+		catchingBreakpoints = true;
+		attempt();
+		catchingBreakpoints = false;
+		immutable hits = breakpointHits;
+
+		version(Posix) {
+			immutable restored = core.sys.posix.signal.sigaction(core.sys.posix.signal.SIGTRAP, &saved, null) == 0;
+			assert(restored, "the previous SIGTRAP handler goes back");
+		} else version(Windows) {
+			immutable removed = core.sys.windows.winbase.RemoveVectoredExceptionHandler(handle) != 0;
+			assert(removed, "the breakpoint handler is removed");
+		}
+		return hits;
+	}
+}
+
+
+// --- helpers -----------------------------------------------------------------
+
+// How many unique names `temporaryFile` tries on WASI, which has no mkstemp, before giving up.
+private enum size_t maxNameAttempts = 1000;
 
 private __gshared fp.pointer.Allocator rationedUnderlying;
 private __gshared size_t rationedRemaining;
@@ -333,6 +586,113 @@ private void* rationedAllocator(void* pointer, size_t size) {
 
 version(WASI) {
 	private __gshared size_t temporaryFiles;
+}
+
+// druntime passes `sigjmp_buf` by value and lacks it on Darwin, so these take an oversized buffer by pointer.
+version(WASI) {} else version(Posix) {
+	static import core.sys.posix.signal;
+
+	// glibc and uClibc export only `__sigsetjmp`, their `sigsetjmp` being a macro around it.
+	version(CRuntime_Glibc) {
+		version = FpUnderscoredSigsetjmp;
+	} else version(CRuntime_UClibc) {
+		version = FpUnderscoredSigsetjmp;
+	}
+
+	version(FpUnderscoredSigsetjmp) {
+		private extern(C) int __sigsetjmp(void* buffer, int saveMask);
+	} else {
+		private extern(C) int sigsetjmp(void* buffer, int saveMask);
+	}
+	private extern(C) void siglongjmp(void* buffer, int value);
+
+	// Larger than any C library's `sigjmp_buf`: glibc's on PowerPC, the biggest, is just under 600 bytes.
+	private enum size_t jumpBufferBytes = 1024;
+	private __gshared align(16) ubyte[jumpBufferBytes] abortEscape;
+} else version(Windows) {
+	// The MS C runtime calls a `SIGABRT` handler from inside `abort`, so a plain `longjmp` leaves it; a null frame skips SEH unwinding.
+	private extern(C) int _setjmp(void* buffer, void* frame);
+	private extern(C) void longjmp(void* buffer, int value);
+
+	// `core.stdc.signal` declares `signal` without `@nogc nothrow`, so bind it here.
+	private alias AbortHandler = extern(C) void function(int) @nogc nothrow;
+	private extern(C) AbortHandler signal(int signalNumber, AbortHandler handler);
+	private enum int windowsSigabrt = 22;
+	// What `signal` returns when it cannot install a handler.
+	private enum AbortHandler signalError = cast(AbortHandler) cast(void*) -1;
+
+	// x86-64's `jmp_buf`, the largest, is 256 bytes.
+	private enum size_t jumpBufferBytes = 512;
+	private __gshared align(16) ubyte[jumpBufferBytes] abortEscape;
+}
+
+version(WASI) {} else {
+	private extern(C) void onAbort(int) {
+		// Windows resets a handler to the default as it raises, so reinstall it to keep one arming good for any number of aborts.
+		version(Windows) {
+			cast(void) signal(windowsSigabrt, &onAbort);
+			longjmp(abortEscape.ptr, 1);
+		} else version(Posix) {
+			siglongjmp(abortEscape.ptr, 1);
+		}
+	}
+
+	private __gshared bool catchingBreakpoints;
+	private __gshared size_t breakpointHits;
+
+	version(Posix) {
+		// `core.stdc.signal.raise` lacks `@nogc nothrow` on some targets, so bind it directly.
+		private extern(C) pragma(mangle, "raise") int raiseSignal(int signalNumber);
+
+		private extern(C) void onBreakpoint(int, core.sys.posix.signal.siginfo_t* info, void* context) {
+			++breakpointHits;
+			// On Linux AArch64, `brk` leaves the program counter at the trap instruction; advance past it to resume.
+			version(linux) version(AArch64) {
+				if (info !is null && info.si_code == core.sys.posix.signal.TRAP_BRKPT && context !is null) {
+					static import core.sys.posix.ucontext;
+					(cast(core.sys.posix.ucontext.ucontext_t*) context).uc_mcontext.pc += 4;
+				}
+			}
+		}
+	} else version(Windows) {
+		private extern(Windows) int onBreakpoint(core.sys.windows.winnt.PEXCEPTION_POINTERS info) {
+			static import core.sys.windows.winbase;
+			static import core.sys.windows.winnt;
+			if (info is null || info.ExceptionRecord is null || info.ExceptionRecord.ExceptionCode != core.sys.windows.winbase.EXCEPTION_BREAKPOINT)
+				return core.sys.windows.winbase.EXCEPTION_CONTINUE_SEARCH;
+			++breakpointHits;
+			version(X86_64) {
+				info.ContextRecord.Rip += 1;
+			} else version(X86) {
+				info.ContextRecord.Eip += 1;
+			} else version(AArch64) {
+				info.ContextRecord.Pc += 4;
+			}
+			return core.sys.windows.winbase.EXCEPTION_CONTINUE_EXECUTION;
+		}
+	}
+}
+
+version(linux) {
+	private bool tracerPidNonZero(const(char)[] status) @safe {
+		enum prefix = "TracerPid:";
+		size_t position = 0;
+		while (position + prefix.length <= status.length) {
+			immutable atLineStart = position == 0 || status[position - 1] == '\n';
+			if (atLineStart && status[position .. position + prefix.length] == prefix) {
+				size_t cursor = position + prefix.length;
+				while (cursor < status.length && (status[cursor] == ' ' || status[cursor] == '\t'))
+					++cursor;
+				while (cursor < status.length && status[cursor] >= '0' && status[cursor] <= '9') {
+					if (status[cursor] != '0') return true;
+					++cursor;
+				}
+				return false;
+			}
+			++position;
+		}
+		return false;
+	}
 }
 
 
@@ -462,5 +822,54 @@ unittest { // temporary files are new, empty and distinct, inside a directory wi
 			immutable restoredDirectory = kept.isNull ? core.sys.posix.stdlib.unsetenv("TMPDIR") : core.sys.posix.stdlib.setenv("TMPDIR", kept.ptr, 1);
 			assert(restoredDirectory == 0, "TMPDIR is put back");
 		}
+	}
+}
+
+// Aborts are caught one after another, each putting the handler back, and an attempt that returns did not abort.
+version(WASI) {} else {
+	@system unittest {
+		assert(aborts(() { fp.io.abort("fp.testing: an expected abort\n"); }), "an abort is caught");
+		assert(aborts(() { fp.io.abort("fp.testing: another expected abort\n"); }), "a second abort is caught, so the handler went back");
+		assert(!aborts(() {}), "an attempt that returns did not abort");
+	}
+}
+
+// Breakpoints are counted and resumed across calls, and debugger detection parses status without allocating.
+@system unittest {
+	static if (catchesBreakpoints) {
+		assert(countBreakpoints(() {}) == 0, "an attempt without breakpoints reports zero hits");
+		int reached = 0;
+		immutable single = countBreakpoints(() {
+			breakpoint();
+			reached = 1;
+		});
+		assert(single == 1, "one breakpoint is caught");
+		assert(reached == 1, "execution resumes after the breakpoint");
+
+		immutable multiple = countBreakpoints(() {
+			breakpoint();
+			breakpoint();
+			breakpoint();
+		});
+		assert(multiple == 3, "every breakpoint in the attempt is counted");
+
+		immutable conditional = countBreakpoints(() { breakpointIfDebugging(); });
+		assert(conditional == (debuggerAttached() ? 1 : 0), "breakpointIfDebugging traps only when a debugger is attached");
+	} else {
+		breakpoint();
+		breakpointIfDebugging();
+		assert(!debuggerAttached(), "WASI has no attached debugger");
+	}
+
+	const previous = limitAllocations(0);
+	cast(void) debuggerAttached();
+	restoreAllocator(previous);
+
+	version(linux) {
+		assert(!tracerPidNonZero("Name:\ttest\nTracerPid:\t0\nUid:\t1000\n"), "zero TracerPid means no debugger");
+		assert(tracerPidNonZero("Name:\ttest\nTracerPid:\t42\nUid:\t1000\n"), "non-zero TracerPid means a debugger is attached");
+		assert(tracerPidNonZero("TracerPid:   007\n"), "leading spaces and zeros before a non-zero digit still count");
+		assert(!tracerPidNonZero("FakeTracerPid:\t99\nTracerPid:\t0\n"), "only a TracerPid at line start is matched");
+		assert(!tracerPidNonZero("Name:\ttest\nUid:\t1000\n"), "missing TracerPid reports false");
 	}
 }
