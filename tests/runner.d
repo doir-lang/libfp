@@ -5,6 +5,7 @@ private alias modules = imported!"std.meta".AliasSeq!(
 	"fp.pointer",
 	"fp.lifecycle",
 	"fp.dynarray",
+	"fp.pagedarray",
 	"fp.algorithms",
 	"fp.algorithms.diff",
 	"fp.algorithms.hash",
