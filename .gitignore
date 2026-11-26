@@ -1,0 +1,15 @@
+.vscode
+.vs
+.cache
+.dub
+libfp
+libfp.exe
+*.obj
+*.o
+*.a
+*.lib
+*.pdb
+bin
+*.lst
+__pycache__/
+*.pyc
