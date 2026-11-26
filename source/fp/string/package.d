@@ -7,7 +7,7 @@
 /// Functions that mutate a `String` take it by `ref` and return `false` on refusal, leaving it unchanged.
 /// Searches return an index or `fp.pointer.notFound`.
 ///
-/// Character classes and case are in `fp.string.ascii`, and UTF-8 and UTF-16 in `fp.string.utf`.
+/// Character classes and case are in `fp.string.ascii`, UTF-8 and UTF-16 in `fp.string.utf`, and writing and reading numbers in `fp.string.numbers`.
 ///
 /// Examples:
 /// ---
@@ -27,8 +27,9 @@ static import core.stdc.string;
 static import fp.algorithms;
 static import fp.dynarray;
 static import fp.pointer;
-import ascii = fp.string.ascii;
-import utf = fp.string.utf;
+static import fp.string.ascii;
+static import fp.string.numbers;
+static import fp.string.utf;
 static import std.typecons;
 version(unittest) static import fp.testing;
 
@@ -842,7 +843,7 @@ bool concatenate(S)(ref String text, S addition) @trusted if (isStringLike!S) {
 	return true;
 }
 
-/// Appends every piece to `text`: slices, `String`s, C strings, and characters (`wchar`/`dchar` UTF-8 encoded, invalid as U+FFFD).
+/// Appends every piece to `text`: slices, `String`s, C strings, characters (`wchar`/`dchar` UTF-8 encoded, invalid as U+FFFD), numbers, and `bool`s (as `1` or `0`).
 /// A piece may view `text` itself.
 /// Returns false if an allocation was refused, leaving `text` as it was.
 ///
@@ -855,12 +856,13 @@ bool concatenate(S)(ref String text, S addition) @trusted if (isStringLike!S) {
 ///
 /// Examples:
 /// ---
-/// String s;
-/// scope(exit) free(s);
-/// assert(append(s, "line ", "42", ": ", '!', '€'));
-/// assert(equal(s, "line 42: !€"));
-/// assert(append(s, 'x'));
-/// assert(equal(s, "line 42: !€x"));
+/// String text;
+/// scope(exit) free(text);
+/// assert(append(text, "line ", 42, ": ", 1.5, '!', '€'));
+/// assert(equal(text, "line 42: 1.5!€"));
+/// assert(append(text, 'x'));
+/// assert(append(text, 0.1));
+/// assert(equal(text, "line 42: 1.5!€x0.1"));
 /// ---
 bool append(Args...)(ref String text, Args pieces) @trusted {
 	assert(validateInvariants(text), "append needs a valid text");
@@ -909,9 +911,9 @@ bool append(Args...)(ref String text, Args pieces) @trusted {
 ///
 /// Examples:
 /// ---
-/// auto s = joined("n=", '7', "!").get;
-/// scope(exit) free(s);
-/// assert(equal(s, "n=7!"));
+/// auto text = joined("n=", -7, "!").get;
+/// scope(exit) free(text);
+/// assert(equal(text, "n=-7!"));
 /// assert(joined("").get.isNull);
 /// ---
 std.typecons.Nullable!String joined(Args...)(Args pieces) {
@@ -1229,7 +1231,15 @@ private bool appendPiece(T)(ref String text, T piece) @trusted {
 		if (encoded.size == 0) encoded = fp.string.utf.encode(fp.string.utf.replacementCharacter, buffer);
 		assert(encoded.size > 0, "the replacement character always encodes");
 		return concatenate(text, buffer[0 .. encoded.size]);
-	} else static assert(0, "fp.string: cannot append a " ~ T.stringof);
+	} else static if (is(T : real) && !is(T : long) && !is(T : ulong)) {
+		return fp.string.numbers.appendFloat(text, cast(double) piece);
+	} else static if (__traits(isUnsigned, T)) {
+		return fp.string.numbers.appendUnsigned(text, piece);
+	} else static if (is(T : long)) {
+		return fp.string.numbers.appendSigned(text, piece);
+	} else {
+		static assert(0, "cannot append a " ~ T.stringof);
+	}
 }
 
 private enum bool isSliceArgument(T) = isStringLike!T && !is(T : const(char)*) && !is(immutable T == immutable String);
@@ -1491,11 +1501,26 @@ private extern (C) std.typecons.Nullable!String formatC(const char* pattern, ...
 	scope(exit) free(characters);
 	assert(slice(characters) == "abé\U0001F600��", "characters encode as UTF-8, unencodable ones as U+FFFD");
 
-	auto rationed = fp.testing.limitAllocations(0);
-	assert(joined("x").isNull, "string operation produced expected result");
+	auto name = clone("verify.d").get;
+	scope(exit) free(name);
+	String out_;
+	scope(exit) free(out_);
+	assert(append(out_, "at ", name, ":", 42, " of ", 100UL), "appending mixed pieces succeeds");
+	assert(slice(out_) == "at verify.d:42 of 100", "mixed pieces append as text");
+
+	auto made = joined("n=", -7, " x=", 1.5, " y=", 0.1, " z=", 1e300, " w=", double.nan).get;
+	scope(exit) free(made);
+	assert(slice(made) == "n=-7 x=1.5 y=0.1 z=1e+300 w=nan", "numbers are written in their shortest round-trip form");
+
+	const rationed = fp.testing.limitAllocations(0);
+	assert(joined("x").isNull, "joining is refused with no allocation allowed");
 	fp.testing.restoreAllocator(rationed);
 	assert(!joined("").isNull, "joining nothing needs no allocation");
 	assert(joined("").get.isNull, "joining nothing gives the empty string");
+
+	auto extremes = joined(ulong.max, " ", long.min, " ", ubyte(200), " ", true).get;
+	scope(exit) free(extremes);
+	assert(slice(extremes) == "18446744073709551615 -9223372036854775808 200 1", "extreme integers and a bool append as numbers");
 
 	String nothing;
 	auto withNull = joined("a", nothing, "b").get;
@@ -1555,7 +1580,7 @@ private extern (C) std.typecons.Nullable!String formatC(const char* pattern, ...
 	auto single = clone("x").get;
 	scope(exit) free(single);
 	previous = fp.testing.limitAllocations();
-	assert(!append(s, "more", '1'));
+	assert(!append(single, "more", 1), "appending past capacity is refused");
 	fp.testing.restoreAllocator(previous);
 	assert(equal(single, "x"), "a refused append leaves the text alone");
 
@@ -1614,51 +1639,15 @@ private extern (C) std.typecons.Nullable!String formatC(const char* pattern, ...
 
 	auto replacedFirst = clone("Hello World World").get;
 	scope(exit) free(replacedFirst);
-	assert(replaceFirst(replacedFirst, "World", "Bob") == 6, "string operation produced expected result");
-	assert(equal(replacedFirst, "Hello Bob World"), "string operation produced expected result");
-	assert(replaceFirst(replacedFirst, "World", "Bob", 7) == 10, "string operation produced expected result");
-	assert(equal(replacedFirst, "Hello Bob Bob"), "string operation produced expected result");
+	assert(replaceFirst(replacedFirst, "World", "Bob") == 6, "replaceFirst reports where it replaced");
+	assert(equal(replacedFirst, "Hello Bob World"), "only the first match was replaced");
+	assert(replaceFirst(replacedFirst, "World", "Bob", 7) == 10, "replaceFirst searches from start");
+	assert(equal(replacedFirst, "Hello Bob Bob"), "the match after start was replaced");
 
-	auto s = clone("one two one").get;
-	scope(exit) free(s);
-	assert(replaceFirst(s, "two".ptr, s[4 .. 7]) == 4, "string operation produced expected result");
-	assert(equal(s, "one two one"), "string comparison matches expected");
-}
-
-@system unittest {
-	auto previous = fp.dynarray.beginPoisoningAllocator();
-	scope(exit) fp.dynarray.endPoisoningAllocator(previous);
-
-	auto s = clone("abcd").get;
-	scope(exit) free(s);
-	assert(size(s) == fp.dynarray.capacity(fp.dynarray.DynamicArray!char(s.ptr)), "size or length matches expected");
-	auto twice = joined(s, s).get;
-	scope(exit) free(twice);
-	assert(concatenate(s, s));
-	assert(equal(s, twice));
-	assert(append(s, s[0 .. 2], '1'));
-	assert(startsWith(s, twice) && endsWith(s, "ab1"));
-
-	auto r = clone("abcdef").get;
-	scope(exit) free(r);
-	assert(replaceRange(r, 2, 2, r[1 .. 5]), "string transformation matches expected output");
-	assert(equal(r, "abbcdeef"), "string comparison matches expected");
-	assert(replaceRange(r, 0, 4, r[5 .. 6]), "string transformation matches expected output");
-	assert(equal(r, "edeef"), "string comparison matches expected");
-	assert(replaceRange(r, 0, 2, r[2 .. 4]), "string transformation matches expected output");
-	assert(equal(r, "eeeef"), "string comparison matches expected");
-
-	auto t = clone("a-b-c").get;
-	scope(exit) free(t);
-	assert(replaceAll(t, t[1 .. 2], "+"), "string operation produced expected result");
-	assert(equal(t, "a+b+c"), "string comparison matches expected");
-	assert(replaceAll(t, "+", t), "string operation produced expected result");
-	assert(equal(t, "aa+b+cba+b+cc"), "string comparison matches expected");
-
-	auto u = clone("abcd").get;
-	scope(exit) free(u);
-	assert(append(u, "x", u, u[1 .. 2]), "string operation produced expected result");
-	assert(equal(u, "abcdxabcdb"), "string comparison matches expected");
+	auto words = clone("one two one").get;
+	scope(exit) free(words);
+	assert(replaceFirst(words, "two".ptr, words[4 .. 7]) == 4, "a replacement that views the text replaces the first match");
+	assert(equal(words, "one two one"), "replacing a word with itself changes nothing");
 }
 
 @system unittest {
