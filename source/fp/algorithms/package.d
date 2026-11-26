@@ -1,5 +1,5 @@
-/// Algorithms over plain data, organized into `fp.algorithms.hash`, plus alignment and floating-point bit helpers here.
-/// Importing `fp.algorithms` re-exports it.
+/// Algorithms over plain data, organized into `fp.algorithms.hash` and `fp.algorithms.random`, plus alignment and floating-point bit helpers here.
+/// Importing `fp.algorithms` re-exports all two submodules.
 ///
 /// They share conventions.
 /// Inputs are slices; pass a dynarray as `fp.dynarray.slice(array)`, except to a function that changes its size, which takes the dynarray first.
@@ -17,6 +17,7 @@
 module fp.algorithms;
 
 public import fp.algorithms.hash;
+public import fp.algorithms.random;
 
 
 @nogc nothrow:

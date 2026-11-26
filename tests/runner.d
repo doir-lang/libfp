@@ -7,6 +7,7 @@ private alias modules = imported!"std.meta".AliasSeq!(
 	"fp.dynarray",
 	"fp.algorithms",
 	"fp.algorithms.hash",
+	"fp.algorithms.random",
 	"fp.testing",
 );
 

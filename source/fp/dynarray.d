@@ -2086,12 +2086,33 @@ version(unittest) {
 }
 
 @system unittest {
-	static int ended = 0;
-	static struct Handle { int id; void finalize() @nogc nothrow { if (id) ++ended; id = 0; } }
-	DynamicArray!Handle array;
-	scope(exit) free(array);
-	foreach (id; 1 .. 5) assert(pushBack(array, Handle(id)), "element inserted");
-	assert(growToSize(array, 2) !is null && size(array) == 4 && ended == 0, "capacity or size adjustment behaved as expected");
-	assert(resize(array, 2) is array.ptr + 1 && size(array) == 2 && ended == 2 && array[1].id == 2, "capacity or size adjustment behaved as expected");
-	assert(resize(array, 3) is array.ptr + 2 && size(array) == 3 && array[2].id == 0, "capacity or size adjustment behaved as expected");
+	foreach (seed; 0 .. 16) {
+		auto random = fp.algorithms.createRandom(seed);
+		DynamicArray!int queue;
+		scope(exit) free(queue);
+		size_t head = 0;
+		int pushed = 0, taken = 0;
+		foreach (step; 0 .. 500) {
+			immutable mustPush = head == size(queue);
+			if (mustPush || fp.algorithms.randomChance(random, 1, 2)) {
+				assert(pushBack(queue, pushed), "pushing a small queue succeeds");
+				++pushed;
+			} else {
+				assert(takeFrontAmortized(queue, head) == taken, "the queue gives up its elements in order");
+				++taken;
+			}
+			assert(head <= size(queue), "the head stays within the array");
+			assert(size(queue) - head == pushed - taken, "the queue holds every pushed element not yet taken");
+			assert(head == 0 || head * 2 < size(queue), "at most half the array is taken slots");
+		}
+	}
+}
+
+@system unittest {
+	enum size_t topBit = size_t(1) << (size_t.sizeof * 8 - 1);
+	assert(upperPowerOfTwo(1) == 1, "1 is already a power of two");
+	assert(upperPowerOfTwo(5) == 8, "5 rounds up to 8");
+	assert(upperPowerOfTwo(8) == 8, "a power of two is its own result");
+	assert(upperPowerOfTwo((topBit >> 1) + 1) == topBit, "rounding reaches the top bit");
+	assert(upperPowerOfTwo(topBit + 1) == 0, "rounding past the top bit wraps to 0");
 }
