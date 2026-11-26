@@ -1,4 +1,4 @@
-/// Helpers for tests of code built on libfp: an allocator that refuses on demand, so every path that handles a refused allocation can be reached.
+/// Helpers for tests of code built on libfp: an allocator that refuses on demand, so every path that handles a refused allocation can be reached, and temporary files.
 ///
 /// Examples:
 /// ---
@@ -12,7 +12,13 @@
 /// ---
 module fp.testing;
 
+static import fp.dynarray;
+static import fp.io;
 static import fp.pointer;
+static import fp.string;
+import fp.string : endsWith, slice;
+static import fp.string.utf;
+static import std.typecons;
 
 
 // --- running tests -----------------------------------------------------------
@@ -106,6 +112,142 @@ void restoreAllocator(fp.pointer.Allocator previous) {
 }
 
 
+/// Counts one acquisition that is not an allocation, such as creating an OS object, against the budget `limitAllocations` set, so allocation-failure tests also cover it.
+/// Without a budget in place on this thread it grants every acquisition.
+///
+/// Returns: `true` if the budget is spent and the caller must fail the acquisition, `false` to go ahead.
+///
+/// Examples:
+/// ---
+/// assert(!acquisitionRefused());
+/// auto previous = limitAllocations(1);
+/// assert(!acquisitionRefused());
+/// assert(acquisitionRefused());
+/// restoreAllocator(previous);
+/// ---
+bool acquisitionRefused() {
+	if (fp.pointer.allocator !is &rationedAllocator) return false;
+	if (rationedRemaining == 0) return true;
+	--rationedRemaining;
+	return false;
+}
+
+
+// --- temporary files ---------------------------------------------------------
+
+/// The directory for temporary files, as a new `fp.string.String` the caller frees, without a trailing separator: `GetTempPathW`'s on Windows, `/tmp` on WASI, and `TMPDIR` or else `/tmp` elsewhere.
+///
+/// Returns an empty `String` if Windows cannot name it or an allocation is refused.
+///
+/// Returns: Newly allocated `String` naming the platform temp directory, or empty on failure.
+///
+/// Examples:
+/// ---
+/// static import fp.string;
+/// auto directory = temporaryDirectory();
+/// assert(!directory.isNull);
+/// assert(fp.string.size(directory) > 0);
+/// fp.string.free(directory);
+/// ---
+fp.string.String temporaryDirectory() @trusted {
+	version(Windows) {
+		static import core.sys.windows.winbase;
+		static import core.sys.windows.windef;
+		wchar[core.sys.windows.windef.MAX_PATH + 1] buffer;
+		immutable size = core.sys.windows.winbase.GetTempPathW(cast(uint) buffer.length, buffer.ptr);
+		if (size == 0 || size >= buffer.length) return fp.string.String.init;
+		const(wchar)[] path = buffer[0 .. size];
+		while (path.length > 1 && (path[$ - 1] == '\\' || path[$ - 1] == '/'))
+			path = path[0 .. $ - 1];
+		return fp.string.utf.fromUtf16(path).get(fp.string.String.init);
+	} else {
+		version(WASI) {
+			const(char)[] path = "/tmp";
+		} else {
+			static import core.stdc.stdlib;
+			const(char)* variable = core.stdc.stdlib.getenv("TMPDIR");
+			immutable bool unset = variable is null || *variable == 0;
+			const(char)[] path = unset ? "/tmp" : fp.string.sliceTerminated(variable);
+		}
+		while (path.length > 1 && path[$ - 1] == '/')
+			path = path[0 .. $ - 1];
+
+		assert(path.length > 0, "a directory path is not empty");
+		assert(path.length == 1 || path[$ - 1] != '/', "a directory path has no trailing separator");
+		return fp.string.clone(path).get(fp.string.String.init);
+	}
+}
+
+/// Creates an empty file with a unique name in `temporaryDirectory`, and returns its path as a new `fp.string.String`.
+/// The caller removes the file, as with `fp.io.removeFile`, and frees the path.
+///
+/// Returns an empty `String` if the file cannot be created or an allocation is refused, leaving no file behind.
+///
+/// Returns: Newly allocated `String` path to the created temporary file, or empty on failure.
+///
+/// Examples:
+/// ---
+/// static import core.stdc.stdio;
+/// static import fp.string;
+/// auto path = temporaryFile();
+/// assert(!path.isNull && core.stdc.stdio.remove(path.ptr) == 0);
+/// fp.string.free(path);
+/// ---
+fp.string.String temporaryFile() @trusted {
+	auto directory = temporaryDirectory();
+	if (directory.isNull) return fp.string.String.init;
+	scope(exit) fp.string.free(directory);
+
+	version(Windows) {
+		static import core.sys.windows.winbase;
+		static import core.sys.windows.windef;
+		auto wideDirectory = fp.string.utf.utf16(directory).get(fp.dynarray.DynamicArray!wchar.init);
+		if (wideDirectory.isNull) return fp.string.String.init;
+		scope(exit) fp.dynarray.free(wideDirectory);
+		wchar[core.sys.windows.windef.MAX_PATH + 1] wide = 0;
+		if (core.sys.windows.winbase.GetTempFileNameW(wideDirectory.ptr, "fp"w.ptr, 0, wide.ptr) == 0)
+			return fp.string.String.init;
+		size_t size = 0;
+		while (size < wide.length && wide[size] != 0)
+			++size;
+		auto path = fp.string.utf.fromUtf16(wide[0 .. size]).get(fp.string.String.init);
+		if (path.isNull) cast(void) core.sys.windows.winbase.DeleteFileW(wide.ptr);
+		return path;
+	} else version(WASI) {
+		foreach (attempt; 0 .. maxNameAttempts) {
+			std.typecons.Nullable!(fp.string.String) made;
+			made = fp.string.joined(directory, "/fp-", temporaryFiles);
+			++temporaryFiles;
+			if (made.isNull) return fp.string.String.init;
+			auto path = made.get;
+			core.stdc.stdio.FILE* handle = core.stdc.stdio.fopen(path.ptr, "wbx");
+			if (handle !is null) {
+				cast(void) core.stdc.stdio.fclose(handle);
+				return path;
+			}
+			fp.string.free(path);
+		}
+		return fp.string.String.init;
+	} else {
+		static import core.sys.posix.stdlib;
+		static import core.sys.posix.unistd;
+		std.typecons.Nullable!(fp.string.String) made;
+		made = fp.string.joined(directory, "/fp-XXXXXX");
+		if (made.isNull) return fp.string.String.init;
+		auto path = made.get;
+		immutable descriptor = core.sys.posix.stdlib.mkstemp(path.ptr);
+		if (descriptor < 0) {
+			fp.string.free(path);
+			return fp.string.String.init;
+		}
+		cast(void) core.sys.posix.unistd.close(descriptor);
+
+		assert(!path.endsWith("XXXXXX"), "mkstemp filled in the unique part of the name");
+		return path;
+	}
+}
+
+
 // --- private helpers ---------------------------------------------------------
 
 private __gshared fp.pointer.Allocator rationedUnderlying;
@@ -120,6 +262,10 @@ private void* rationedAllocator(void* pointer, size_t size) {
 	if (rationedRemaining == 0) return null;
 	--rationedRemaining;
 	return rationedUnderlying(pointer, size);
+}
+
+version(WASI) {
+	private __gshared size_t temporaryFiles;
 }
 
 
@@ -140,6 +286,78 @@ version(unittest) {
 	fp.dynarray.free(first);
 	assert(fp.dynarray.create!int(1).isNull, "freeing gives no allocation back");
 	restoreAllocator(previous);
-	assert(fp.pointer.allocator is previous, "invariant holds");
-	fp.dynarray.free(b);
+	assert(fp.pointer.allocator is previous, "restoring puts the previous allocator back");
+	fp.dynarray.free(second);
+
+	// An acquisition and an allocation draw on one budget.
+	assert(!acquisitionRefused(), "without a budget every acquisition is granted");
+	const budget = limitAllocations(1);
+	immutable acquired = !acquisitionRefused();
+	const allocated = fp.pointer.allocate!int(1);
+	immutable refusedAfter = acquisitionRefused();
+	restoreAllocator(budget);
+	assert(acquired, "the first acquisition takes the one allowed");
+	assert(allocated is null, "the allocation after it is refused");
+	assert(refusedAfter, "a spent budget refuses acquisitions");
+}
+
+unittest { // temporary files are new, empty and distinct, inside a directory without a trailing separator
+	auto directory = temporaryDirectory();
+	assert(!directory.isNull, "the temporary directory is named");
+	scope(exit) fp.string.free(directory);
+	immutable last = fp.string.slice(directory)[$ - 1];
+	assert(last != '/', "the directory has no trailing slash");
+	assert(last != '\\', "the directory has no trailing backslash");
+	version(Windows) {} else version(WASI) {} else {
+		// TMPDIR's trailing slashes are dropped; its old value is copied, since setenv may free it.
+		static import core.stdc.stdlib;
+		static import core.sys.posix.stdlib;
+		const(char)* before = core.stdc.stdlib.getenv("TMPDIR");
+		auto savedDirectory = fp.string.clone(before is null ? "" : fp.string.sliceTerminated(before));
+		assert(!savedDirectory.isNull, "the old TMPDIR is copied");
+		scope(exit) fp.string.free(savedDirectory.get);
+		assert(core.sys.posix.stdlib.setenv("TMPDIR", "/tmp//", 1) == 0, "setting TMPDIR succeeds");
+		auto trimmed = temporaryDirectory();
+		immutable restored = before is null ? core.sys.posix.stdlib.unsetenv("TMPDIR") : core.sys.posix.stdlib.setenv("TMPDIR", savedDirectory.get.ptr, 1);
+		assert(restored == 0, "restoring TMPDIR succeeds");
+		scope(exit) fp.string.free(trimmed);
+		assert(fp.string.slice(trimmed) == "/tmp", "trailing slashes are dropped from TMPDIR");
+	}
+
+	static import core.stdc.stdio;
+	auto first = temporaryFile();
+	auto second = temporaryFile();
+	assert(!first.isNull && !second.isNull && !fp.string.equal(first, second));
+	assert(fp.string.slice(first)[0 .. fp.string.size(directory)] == fp.string.slice(directory));
+	auto opened = fp.io.openFile(fp.string.slice(first));
+	char[1] probe;
+	assert(!opened.isNull && fp.io.readSome(opened.get, probe[]) == 0 && fp.io.close(opened.get));
+	assert(core.stdc.stdio.remove(first.ptr) == 0 && core.stdc.stdio.remove(second.ptr) == 0);
+	fp.string.free(first);
+	fp.string.free(second);
+
+	for (size_t budget = 0;; ++budget) {
+		auto previous = limitAllocations(budget);
+		auto rationed = temporaryFile();
+		restoreAllocator(previous);
+		if (rationed.isNull) continue;
+		assert(core.stdc.stdio.remove(rationed.ptr) == 0);
+		fp.string.free(rationed);
+		madeOnce = true;
+		break;
+	}
+	assert(madeOnce, "some budget let a temporary file be made");
+
+	// A directory that does not exist holds no file.
+	version(Posix) { version(WASI) {} else {
+		static import core.stdc.stdlib;
+		static import core.sys.posix.stdlib;
+		const(char)* saved = core.stdc.stdlib.getenv("TMPDIR");
+		auto kept = saved is null ? fp.string.String.init : fp.string.clone(fp.string.slice(saved)).get(fp.string.String.init);
+		scope(exit) fp.string.free(kept);
+		assert(saved is null || !kept.isNull);
+		assert(core.sys.posix.stdlib.setenv("TMPDIR", "/nonexistent-fp-directory", 1) == 0);
+		assert(temporaryFile().isNull);
+		assert((kept.isNull ? core.sys.posix.stdlib.unsetenv("TMPDIR") : core.sys.posix.stdlib.setenv("TMPDIR", kept.ptr, 1)) == 0);
+	}}
 }
