@@ -1,5 +1,5 @@
-/// Algorithms over plain data, organized into `fp.algorithms.hash`, `fp.algorithms.random`, `fp.algorithms.search`, and `fp.algorithms.sort`, plus alignment and floating-point bit helpers here.
-/// Importing `fp.algorithms` re-exports all four submodules.
+/// Algorithms over plain data, organized into `fp.algorithms.hash`, `fp.algorithms.random`, `fp.algorithms.search`, `fp.algorithms.sort`, and `fp.algorithms.diff`, plus alignment and floating-point bit helpers here.
+/// Importing `fp.algorithms` re-exports all five submodules.
 ///
 /// They share conventions.
 /// Inputs are slices; pass a dynarray as `fp.dynarray.slice(array)`, except to a function that changes its size, which takes the dynarray first.
@@ -25,6 +25,8 @@
 /// ---
 module fp.algorithms;
 
+static import core.stdc.string;
+public import fp.algorithms.diff;
 public import fp.algorithms.hash;
 public import fp.algorithms.random;
 public import fp.algorithms.search;
