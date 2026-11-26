@@ -31,6 +31,7 @@ module fp.lifecycle;
 static import core.stdc.string;
 static import fp.algorithms;
 static import fp.dynarray;
+static import fp.hashtable;
 static import fp.pointer;
 
 
@@ -156,14 +157,31 @@ struct Owned(T) {
 	/// second[0] = 5;
 	/// assert(Owned!int.equal(first, second));
 	/// ---
-	static bool equal(ref const Owned a, ref const Owned b) @nogc nothrow @trusted {
-		if (a.p is b.p) return true;
-		if (ownedCount(a.p) != ownedCount(b.p)) return false;
+	static bool equal(ref const Owned first, ref const Owned second) @nogc nothrow @trusted {
+		if (first.pointer is second.pointer) return true;
 
-		auto x = ownedElements(a.p);
-		auto y = ownedElements(b.p);
-		foreach (i; 0 .. x.length)
-			if (!.equal(x[i], y[i])) return false;
+		immutable hashed = fp.pointer.pointerType(cast(const(void)*) first.pointer) == fp.pointer.PointerType.hashTable;
+		immutable otherHashed = fp.pointer.pointerType(cast(const(void)*) second.pointer) == fp.pointer.PointerType.hashTable;
+		if (hashed != otherHashed) return ownedCount(first.pointer) == 0 && ownedCount(second.pointer) == 0;
+		if (ownedCount(first.pointer) != ownedCount(second.pointer)) return false;
+
+		if (!hashed) {
+			const(T)[] ours = ownedElements(first.pointer);
+			const(T)[] theirs = ownedElements(second.pointer);
+			foreach (i; 0 .. ours.length)
+				if (!.equal(ours[i], theirs[i])) return false;
+			return true;
+		}
+		foreach (ours; fp.hashtable.occupied(fp.hashtable.HashTable!T(cast(T*) first.pointer))) {
+			bool found = false;
+			foreach (theirs; fp.hashtable.occupied(fp.hashtable.HashTable!T(cast(T*) second.pointer))) {
+				if (.equal(*ours, *theirs)) {
+					found = true;
+					break;
+				}
+			}
+			if (!found) return false;
+		}
 		return true;
 	}
 
@@ -183,7 +201,13 @@ struct Owned(T) {
 	/// second[0] = 5;
 	/// assert(Owned!int.contentHash(first) == Owned!int.contentHash(second));
 	/// ---
-	static size_t contentHash(ref const Owned a) @nogc nothrow @trusted {
+	static size_t contentHash(ref const Owned owned) @nogc nothrow @trusted {
+		if (fp.pointer.pointerType(cast(const(void)*) owned.pointer) == fp.pointer.PointerType.hashTable) {
+			size_t sum = cast(size_t) fp.algorithms.chainStart;
+			foreach (element; fp.hashtable.occupied(fp.hashtable.HashTable!T(cast(T*) owned.pointer)))
+				sum += .contentHash(*element);
+			return sum;
+		}
 		ulong hash = fp.algorithms.chainStart;
 		foreach (ref element; ownedElements(owned.pointer))
 			hash = fp.algorithms.combine(hash, .contentHash(element));
@@ -915,6 +939,10 @@ private void freeOwned(T)(T* pointer) @trusted {
 			auto array = fp.dynarray.DynamicArray!T(pointer);
 			fp.dynarray.free(array);
 			break;
+		case fp.pointer.PointerType.hashTable:
+			auto table = fp.hashtable.HashTable!T(pointer);
+			fp.hashtable.free(table);
+			break;
 		default:
 			break;
 	}
@@ -936,7 +964,9 @@ private T* cloneOwned(T)(T* pointer) @trusted {
 			assert(fp.pointer.size(copy) == count, "a heap copy holds as many elements as the original");
 			return copy;
 		case fp.pointer.PointerType.dynarray:
-			return fp.dynarray.clone(fp.dynarray.DynamicArray!T(p)).ptr;
+			return fp.dynarray.clone(fp.dynarray.DynamicArray!T(pointer)).ptr;
+		case fp.pointer.PointerType.hashTable:
+			return fp.hashtable.clone(fp.hashtable.HashTable!T(pointer)).ptr;
 		default:
 			return null;
 	}
@@ -945,6 +975,11 @@ private T* cloneOwned(T)(T* pointer) @trusted {
 private size_t ownedCount(T)(const(T)* pointer) @trusted {
 	const(void)* raw = cast(const(void)*) pointer;
 	switch (fp.pointer.pointerType(raw)) {
+		case fp.pointer.PointerType.hashTable:
+			size_t count = 0;
+			foreach (element; fp.hashtable.occupied(fp.hashtable.HashTable!T(cast(T*) pointer)))
+				++count;
+			return count;
 		case fp.pointer.PointerType.heap:
 		case fp.pointer.PointerType.stack:
 		case fp.pointer.PointerType.dynarray:
@@ -1141,16 +1176,18 @@ version(unittest) {
 	endLifetime(copied);
 	assert(copied.pointer is null, "ending an owning handle nulls it");
 
-	// Typed handles (`DynamicArray!T`) manage their own lifetimes directly without `Owned`.
-	auto dyn = fp.dynarray.create!int(2);
-	dyn[0] = 1;
-	dyn[1] = 2;
-	fp.dynarray.DynamicArray!int dynTwin;
-	assert(copyInto(dynTwin, dyn), "lifecycle operation behaved as expected");
-	assert(dynTwin.ptr !is dyn.ptr && equal(dynTwin, dyn) && contentHash(dynTwin) == contentHash(dyn), "values compare equal");
-	endLifetime(dynTwin);
-	endLifetime(dyn);
-	assert(dyn.isNull, "handle is null as expected");
+	// Typed handles (`DynamicArray!T`, `HashTable!T`) manage their own lifetimes directly without `Owned`.
+	auto array = fp.dynarray.create!int(2);
+	array[0] = 1;
+	array[1] = 2;
+	fp.dynarray.DynamicArray!int arrayTwin;
+	assert(copyInto(arrayTwin, array), "a small array copy succeeds");
+	assert(arrayTwin.ptr !is array.ptr, "an array copy has its own allocation");
+	assert(equal(arrayTwin, array), "an array copy equals its original");
+	assert(contentHash(arrayTwin) == contentHash(array), "an array copy hashes like its original");
+	endLifetime(arrayTwin);
+	endLifetime(array);
+	assert(array.isNull, "ending an array nulls its handle");
 
 	// A stack `Array` is not ours to free, and a null handle ends nothing.
 	fp.pointer.Array!(int, 2) stackArray;
@@ -1163,6 +1200,33 @@ version(unittest) {
 	endLifetime(borrowed);
 	assert(borrowed.pointer is null, "ending a borrowed stack pointer nulls the handle");
 	assert(stackArray[0] == 1, "ending a borrowed stack pointer leaves the array alone");
+
+	// A hash table is owned and copied directly through `HashTable!T`.
+	auto table = fp.hashtable.create!int();
+	assert(!table.isNull, "creating a small table succeeds");
+	assert(fp.hashtable.insert(fp.hashtable.Set!int(), table, 7) !is null, "inserting into a small table succeeds");
+	fp.hashtable.HashTable!int twin;
+	assert(copyInto(twin, table), "a small table copy succeeds");
+	assert(twin.ptr !is table.ptr, "a table copy has its own allocation");
+	assert(fp.hashtable.contains(fp.hashtable.Set!int(), twin, 7), "a table copy holds the original's key");
+	assert(equal(twin, table), "a table copy equals its original");
+	assert(contentHash(twin) == contentHash(table), "a table copy hashes like its original");
+	fp.hashtable.HashTable!int movedTable;
+	moveInto(movedTable, twin);
+	assert(twin.isNull, "moving a table nulls the source handle");
+	assert(fp.hashtable.contains(fp.hashtable.Set!int(), movedTable, 7), "a moved table keeps its keys");
+	endLifetime(movedTable);
+
+	auto reordered = fp.hashtable.create!int();
+	foreach (key; [9, 7])
+		assert(fp.hashtable.insert(fp.hashtable.Set!int(), reordered, key) !is null, "inserting into a small table succeeds");
+	assert(fp.hashtable.insert(fp.hashtable.Set!int(), table, 9) !is null, "inserting into a small table succeeds");
+	assert(equal(table, reordered), "tables with the same keys in another order are equal");
+	assert(contentHash(table) == contentHash(reordered), "tables with the same keys hash alike, whatever the order");
+	assert(fp.hashtable.insert(fp.hashtable.Set!int(), reordered, 8) !is null, "inserting into a small table succeeds");
+	assert(!equal(table, reordered), "a table with an extra key differs");
+	endLifetime(reordered);
+	endLifetime(table);
 
 	Owned!int sequence = Owned!int(fp.dynarray.create!int(2).ptr);
 	Owned!int heap = Owned!int(fp.pointer.allocate!int(2));
@@ -1483,7 +1547,152 @@ version(unittest) {
 	assert(original.handle.data == cast(int*) 5, "the original keeps what it shares with the copies");
 }
 
-unittest { // equal and contentHash compose through the parts of a struct that owns memory only through them
+@system unittest {
+	Counted one, two;
+	one.data = cast(int*) 1;
+	two.data = cast(int*) 2;
+	finalizeCount = 0;
+	swapInto(one, two);
+	assert(one.data == cast(int*) 2, "the first value took the second's");
+	assert(two.data == cast(int*) 1, "the second value took the first's");
+	assert(finalizeCount == 0, "swapping ends nothing");
+	swapInto(one, one);
+	assert(one.data == cast(int*) 2, "swapping a value with itself changes nothing");
+
+	int left;
+	int right;
+	left = 1;
+	right = 2;
+	swapInto(left, right);
+	assert(left == 2, "bit-moveable values swap their bytes");
+	assert(right == 1, "bit-moveable values swap their bytes");
+
+	Movable firstMover, secondMover;
+	firstMover.data = cast(int*) 1;
+	secondMover.data = cast(int*) 2;
+	swapInto(firstMover, secondMover);
+	assert(firstMover.data == cast(int*) 2, "moveTo types swap through moveTo");
+	assert(secondMover.data == cast(int*) 1, "moveTo types swap through moveTo");
+}
+
+@system unittest {
+	// `copy` moves bytes between overlapping slices either way.
+	int[5] numbers = [1, 2, 3, 4, 5];
+	copy(numbers[0 .. 3], numbers[2 .. 5]);
+	assert(numbers == [3, 4, 5, 4, 5], "an overlapping copy downward reads before it writes");
+	copy(numbers[2 .. 5], numbers[0 .. 3]);
+	assert(numbers == [3, 4, 3, 4, 5], "an overlapping copy upward reads before it writes");
+	copy(numbers[0 .. 0], numbers[5 .. 5]);
+	static assert(__traits(compiles, copy((int[]).init, (int[]).init)), "copy takes plain data");
+	static assert(!__traits(compiles, copy((Counted[]).init, (Counted[]).init)), "copy refuses a type with a lifetime");
+
+	// `fill` sets one-byte elements of any type, structs and empty slices, and refuses a type with a lifetime of its own.
+	static struct Plain { int first, second; }
+	char[3] letters = "abc";
+	fill(letters[0 .. 2], 'z');
+	fill(letters[3 .. 3], 'q');
+	assert(letters == "zzc", "fill set only the slice it was given");
+	Plain[2] filled;
+	fill(filled[], Plain(5, 6));
+	assert(filled[0] == Plain(5, 6), "fill set the first struct");
+	assert(filled[1] == Plain(5, 6), "fill set the last struct");
+	static assert(__traits(compiles, fill(filled[], Plain.init)), "fill takes plain structs");
+	static assert(!__traits(compiles, fill((Counted[]).init, Counted.init)), "fill refuses a type with a lifetime");
+}
+
+@system unittest {
+	Counted[4] slots;
+	for (size_t i; i < 4; ++i)
+		slots[i].data = cast(int*) (i + 1);
+	finalizeCount = 0;
+	endLifetimes(slots.ptr, 2);
+	assert(finalizeCount == 2, "both elements in the range were ended");
+	assert(slots[0].data is null, "an ended element is empty");
+	assert(slots[1].data is null, "an ended element is empty");
+	assert(slots[2].data == cast(int*) 3, "elements past the range are left alone");
+	endLifetimes(slots.ptr, 0);
+	assert(finalizeCount == 2, "an empty range ends nothing");
+
+	Counted spare;
+	spare.data = cast(int*) 9;
+	emptySlots(&spare, 1);
+	assert(spare.data is null, "emptySlots zeroes a lifetime type");
+	int raw = 7;
+	emptySlots(&raw, 1);
+	assert(raw == 7, "emptySlots leaves a bit-moveable type alone");
+}
+
+@system unittest {
+	Counted[4] source, destination;
+	for (size_t i; i < 4; ++i)
+		source[i].data = cast(int*) (i + 1);
+	destination[0].data = cast(int*) 20;
+	finalizeCount = 0;
+	moveRange(destination.ptr, source.ptr, 4);
+	assert(finalizeCount == 1, "the one live destination element was ended");
+	foreach (i; 0 .. 4) {
+		assert(destination[i].data == cast(int*) (i + 1), "every element moved across");
+		assert(source[i].data is null, "every source element was emptied");
+	}
+
+	Counted[2] copyDestination;
+	copyDestination[0].data = cast(int*) 30;
+	finalizeCount = 0;
+	assert(copyRange(copyDestination.ptr, destination.ptr, 2), "copying through copyTo succeeds");
+	assert(finalizeCount == 1, "the one live destination element was ended");
+	assert(copyDestination[0].data == cast(int*) 1, "the first element was copied");
+	assert(copyDestination[1].data == cast(int*) 2, "the second element was copied");
+
+	struct PartlyFailing {
+		int* data;
+
+		bool copyTo(ref PartlyFailing to) @nogc nothrow {
+			to.data = data;
+			return data !is null;
+		}
+	}
+	PartlyFailing[3] failing = [PartlyFailing(cast(int*) 40), PartlyFailing(null), PartlyFailing(cast(int*) 41)];
+	PartlyFailing[3] partial = [PartlyFailing.init, PartlyFailing.init, PartlyFailing(cast(int*) 42)];
+	assert(!copyRange(partial.ptr, failing.ptr, 3), "copyRange stops at the first failed copy");
+	assert(partial[0].data == cast(int*) 40, "elements before the failure are copied");
+	assert(partial[1].data is null, "the failed element is left empty");
+	assert(partial[2].data == cast(int*) 42, "elements after the failure keep what they held");
+
+	int[3] ints = [1, 2, 3];
+	int[3] out_;
+	moveRange(out_.ptr, ints.ptr, 3);
+	assert(out_ == [1, 2, 3], "a bit-moveable range moves by its bytes");
+}
+
+@system unittest {
+	static struct Inner { ubyte small; uint large; }
+	static struct Outer { ubyte tag; Inner inner; Inner[2] pair; }
+	Outer left, right;
+	foreach (i; 0 .. Outer.sizeof)
+		(cast(ubyte*) &left)[i] = 0xAA;
+	left.tag = 1;
+	left.inner = Inner(2, 3);
+	left.pair = [Inner(4, 5), Inner(6, 7)];
+	right.tag = 1;
+	right.inner = Inner(2, 3);
+	right.pair = [Inner(4, 5), Inner(6, 7)];
+	assert(equal(left, right), "values with the same fields are equal whatever their padding holds");
+	assert(contentHash(left) == contentHash(right), "values with the same fields hash alike whatever their padding holds");
+	right.pair[1].large = 8;
+	assert(!equal(left, right), "a differing nested field makes values differ");
+	assert(equal(3, 3), "equal scalars are equal");
+	assert(!equal(3, 4), "different scalars differ");
+	assert(contentHash(3) == contentHash(3), "equal scalars hash alike");
+
+	static struct Hooked {
+		int value;
+		int ignored;
+		static bool equal(ref const Hooked first, ref const Hooked second) @nogc nothrow { return first.value == second.value; }
+		static size_t contentHash(ref const Hooked hash) @nogc nothrow { return hash.value; }
+	}
+	assert(equal(Hooked(1, 2), Hooked(1, 3)), "a declared equal decides");
+	assert(contentHash(Hooked(5, 9)) == 5, "a declared contentHash decides");
+
 	static struct Text {
 		char* data;
 		void finalize() @nogc nothrow { data = null; }
