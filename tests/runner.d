@@ -9,6 +9,7 @@ private alias modules = imported!"std.meta".AliasSeq!(
 	"fp.algorithms.hash",
 	"fp.algorithms.random",
 	"fp.algorithms.search",
+	"fp.algorithms.sort",
 	"fp.testing",
 );
 

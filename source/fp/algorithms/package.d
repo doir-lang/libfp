@@ -1,5 +1,5 @@
-/// Algorithms over plain data, organized into `fp.algorithms.hash`, `fp.algorithms.random`, and `fp.algorithms.search`, plus alignment and floating-point bit helpers here.
-/// Importing `fp.algorithms` re-exports all three submodules.
+/// Algorithms over plain data, organized into `fp.algorithms.hash`, `fp.algorithms.random`, `fp.algorithms.search`, and `fp.algorithms.sort`, plus alignment and floating-point bit helpers here.
+/// Importing `fp.algorithms` re-exports all four submodules.
 ///
 /// They share conventions.
 /// Inputs are slices; pass a dynarray as `fp.dynarray.slice(array)`, except to a function that changes its size, which takes the dynarray first.
@@ -12,13 +12,23 @@
 ///
 /// Examples:
 /// ---
+/// import fp.dynarray : concatenate, free, slice;
 /// assert(hashBytes("abc") != hashBytes("abd"));
+/// fp.dynarray.DynamicArray!int values;
+/// scope(exit) values.free();
+/// int[5] input = [3, 1, 3, 2, 1];
+/// assert(values.concatenate(input[]));
+/// values.sortUnique;
+/// assert(values.slice == [1, 2, 3]);
+/// assert(values.slice.lowerBound(2) == 1);
+/// assert(values.slice.findSorted(4) == fp.pointer.notFound);
 /// ---
 module fp.algorithms;
 
 public import fp.algorithms.hash;
 public import fp.algorithms.random;
 public import fp.algorithms.search;
+public import fp.algorithms.sort;
 
 
 @nogc nothrow:
