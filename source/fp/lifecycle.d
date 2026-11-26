@@ -997,6 +997,7 @@ private const(T)[] ownedElements(T)(const(T)* pointer) @trusted {
 // --- tests -------------------------------------------------------------------
 
 version(unittest) {
+	static import fp.string;
 	static import fp.testing;
 
 	private __gshared int finalizeCount = 0;
@@ -1097,8 +1098,8 @@ version(unittest) {
 	FailingCopy failingSource, failingDestination;
 	assert(!copyInto(failingDestination, failingSource), "copyInto reports a copyTo that fails");
 
-	auto ownedStr = Owned!char(fp.dynarray.create!char(5).ptr);
-	scope(exit) ownedStr.finalize();
+	auto ownedText = Owned!char(fp.string.clone("hello").get.ptr);
+	scope(exit) ownedText.finalize();
 	auto previous = fp.testing.limitAllocations(0);
 	Owned!char ownedCopy;
 	assert(!copyInto(ownedCopy, ownedText), "copying an owned string is refused when nothing may be allocated");

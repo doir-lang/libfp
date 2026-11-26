@@ -1982,13 +1982,14 @@ version(unittest) {
 	assert(finalizeCount == 3, "freeing ended the remaining live element");
 	assert(tight.isNull, "free nulled the handle");
 
-	// A refused clone mid-copy frees its freshly allocated result array instead of leaking it.
-	DynamicArray!(DynamicArray!int) owners;
+	// A clone refused mid-copy frees its new array instead of leaking it.
+	// The array and first string copy are granted; the second is refused.
+	DynamicArray!(fp.string.String) owners;
 	scope(exit) free(owners);
-	assert(pushBack(owners, create!int(1)));
-	assert(pushBack(owners, create!int(2)));
-	rationed = fp.testing.limitAllocations(2); // result array + first element copy succeed; second fails
-	assert(clone(owners).isNull);
+	assert(pushBack(owners, fp.string.clone("one").get), "pushing a small array succeeds");
+	assert(pushBack(owners, fp.string.clone("two").get), "pushing a small array succeeds");
+	rationed = fp.testing.limitAllocations(2);
+	assert(clone(owners).isNull, "a clone whose second copy is refused fails");
 	fp.testing.restoreAllocator(rationed);
 }
 
