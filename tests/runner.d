@@ -20,6 +20,7 @@ private alias modules = imported!"std.meta".AliasSeq!(
 	"fp.io.console",
 	"fp.io.descriptor",
 	"fp.io.file",
+	"fp.io.reader",
 	"fp.rope",
 	"fp.tree",
 	"fp.testing",
