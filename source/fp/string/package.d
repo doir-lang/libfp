@@ -7,7 +7,7 @@
 /// Functions that mutate a `String` take it by `ref` and return `false` on refusal, leaving it unchanged.
 /// Searches return an index or `fp.pointer.notFound`.
 ///
-/// Character classes and case are in `fp.string.ascii`.
+/// Character classes and case are in `fp.string.ascii`, and UTF-8 and UTF-16 in `fp.string.utf`.
 ///
 /// Examples:
 /// ---
@@ -28,6 +28,8 @@ static import fp.algorithms;
 static import fp.dynarray;
 static import fp.pointer;
 import ascii = fp.string.ascii;
+import utf = fp.string.utf;
+static import std.typecons;
 version(unittest) static import fp.testing;
 
 
@@ -840,7 +842,7 @@ bool concatenate(S)(ref String text, S addition) @trusted if (isStringLike!S) {
 	return true;
 }
 
-/// Appends every piece to `text`: slices, `String`s, C strings, and characters.
+/// Appends every piece to `text`: slices, `String`s, C strings, and characters (`wchar`/`dchar` UTF-8 encoded, invalid as U+FFFD).
 /// A piece may view `text` itself.
 /// Returns false if an allocation was refused, leaving `text` as it was.
 ///
@@ -855,10 +857,10 @@ bool concatenate(S)(ref String text, S addition) @trusted if (isStringLike!S) {
 /// ---
 /// String s;
 /// scope(exit) free(s);
-/// assert(append(s, "line ", "42", ": ", '!'));
-/// assert(equal(s, "line 42: !"));
+/// assert(append(s, "line ", "42", ": ", '!', '€'));
+/// assert(equal(s, "line 42: !€"));
 /// assert(append(s, 'x'));
-/// assert(equal(s, "line 42: !x"));
+/// assert(equal(s, "line 42: !€x"));
 /// ---
 bool append(Args...)(ref String text, Args pieces) @trusted {
 	assert(validateInvariants(text), "append needs a valid text");
@@ -1221,6 +1223,12 @@ private bool appendPiece(T)(ref String text, T piece) @trusted {
 		return concatenate(text, slice(piece));
 	} else static if (is(immutable T == immutable char)) {
 		return concatenate(text, (&piece)[0 .. 1]);
+	} else static if (is(immutable T == immutable wchar) || is(immutable T == immutable dchar)) {
+		char[fp.string.utf.maxSequenceSize] buffer;
+		auto encoded = fp.string.utf.encode(piece, buffer);
+		if (encoded.size == 0) encoded = fp.string.utf.encode(fp.string.utf.replacementCharacter, buffer);
+		assert(encoded.size > 0, "the replacement character always encodes");
+		return concatenate(text, buffer[0 .. encoded.size]);
 	} else static assert(0, "fp.string: cannot append a " ~ T.stringof);
 }
 
@@ -1479,9 +1487,9 @@ private extern (C) std.typecons.Nullable!String formatC(const char* pattern, ...
 	assert(equal(text, "abc! bob"), "empty pieces change nothing");
 
 	// Characters are appended as text, not as their numeric values.
-	auto chars = joined('a', cast(const char) 'b').get;
-	scope(exit) free(chars);
-	assert(slice(chars) == "ab");
+	auto characters = joined('a', cast(const char) 'b', wchar('é'), dchar(0x1F600), cast(wchar) 0xD800, cast(dchar) 0x110000).get;
+	scope(exit) free(characters);
+	assert(slice(characters) == "abé\U0001F600��", "characters encode as UTF-8, unencodable ones as U+FFFD");
 
 	auto rationed = fp.testing.limitAllocations(0);
 	assert(joined("x").isNull, "string operation produced expected result");
