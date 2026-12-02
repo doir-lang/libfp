@@ -29,10 +29,11 @@ Files are listed in recommended reading order: foundational primitives first, bu
 | [source/fp/string/package.d](source/fp/string/package.d) | `fp.string` | Null-terminated dynamic `String` on top of `fp.dynarray`: `isStringLike`, `slice`, `sliceTerminated`, searching, trimming, splitting, line breaks, `clone`, `joined`, `format`, `append`, `replace*`. |
 | [source/fp/tree.d](source/fp/tree.d) | `fp.tree` | Bounded tree traversals over any tree `View` (`walk`, and `nodes` in pre-, in- or postorder), `ancestors`, depth/height/count, `find`, structural `equal`, `copySubtree`, `removeSubtree`, `validateInvariants`, and AVL `balance`/`join`/`split`. |
 | [source/fp/rope.d](source/fp/rope.d) | `fp.rope` | Persistent immutable text `Rope` with reference-counted leaves and O(log n) edits and line lookups. |
-| [source/fp/io/package.d](source/fp/io/package.d) | `fp.io` | Umbrella re-export of `fp.io.file`, `fp.io.descriptor`, `fp.io.console`, and `fp.io.reader`. |
+| [source/fp/io/package.d](source/fp/io/package.d) | `fp.io` | Umbrella re-export of `fp.io.file`, `fp.io.descriptor`, `fp.io.console`, `fp.io.library`, and `fp.io.reader`. |
 | [source/fp/io/file.d](source/fp/io/file.d) | `fp.io.file` | Paths (`directoryOf`, `joinPath`), whole-file I/O (`OpenMode`, `readFile`, `writeFile`, `removeFile`), and memory-mapped files (`MappedFile` from `map`, `WritableMappedFile` from `mapForWriting`, `sync`, `free`). |
 | [source/fp/io/descriptor.d](source/fp/io/descriptor.d) | `fp.io.descriptor` | Raw descriptors (`openFile`, `readSome`, `writeSome`, `writeAll`, `rewind`, `close`) and `Pipe` / `createPipe`. |
 | [source/fp/io/console.d](source/fp/io/console.d) | `fp.io.console` | Standard descriptors (`Console`), `print`, `abort`, and `enableAnsiColorsAndUTF8`. |
+| [source/fp/io/library.d](source/fp/io/library.d) | `fp.io.library` | Dynamic shared-library loading (`Library`, `loadShared`, `loadFirstFound`, `loadCurrentExecutable`, `lookup`, `close`), reporting failure through `lastError`. |
 | [source/fp/io/reader.d](source/fp/io/reader.d) | `fp.io.reader` | Buffered line/word/token `Reader`, `Split`, `History`, and interactive terminal line editing. |
 | [source/fp/testing.d](source/fp/testing.d) | `fp.testing` | `-betterC` test runner (`runTests`), allocation-refusal testing (`limitAllocations`), abort and breakpoint testing, and temporary/scratch file helpers. |
 | [source/fp/package.d](source/fp/package.d) | `fp` | Public umbrella import re-exporting every `fp.*` module. |

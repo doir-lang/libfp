@@ -6,6 +6,7 @@
     "importPaths": ["source"],
     "dflags-ldc": ["-betterC", "-checkaction=C"],
     "dflags-dmd": ["-betterC", "-checkaction=C"],
+    "libs-linux": ["dl"],
     "configurations": [
         {
             "name": "library",
@@ -18,7 +19,10 @@
             "sourcePaths": ["source", "tests"],
             "importPaths": ["source", "tests"],
             "dflags-ldc": ["-betterC", "-checkaction=C"],
-            "dflags-dmd": ["-betterC", "-checkaction=C"]
+            "dflags-dmd": ["-betterC", "-checkaction=C"],
+            "lflags-linux": ["--export-dynamic"],
+            "lflags-freebsd": ["--export-dynamic"],
+            "lflags-osx": ["-export_dynamic"]
         }
     ]
 }
